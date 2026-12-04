@@ -1,0 +1,18 @@
+[Unit]
+Description=Mysterium upstream location %i
+Requires=mvg-gateway.service
+After=mvg-gateway.service
+PartOf=mvg-gateway.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/mvg worker %i
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=80
+KillMode=mixed
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

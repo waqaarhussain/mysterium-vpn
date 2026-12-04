@@ -1,0 +1,4 @@
+#!/bin/bash
+set -euo pipefail
+cd /opt/mysterium-gateway/current
+exec /usr/bin/python3 -Es -m mvg.main "$@"

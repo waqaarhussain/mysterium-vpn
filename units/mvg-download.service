@@ -1,0 +1,19 @@
+[Unit]
+Description=Private Mysterium Gateway Apple profile downloads
+ConditionPathExists=/var/lib/mysterium-gateway/tls/https.pem
+
+[Service]
+Type=simple
+User=mvg-download
+Group=mvg-download
+ExecStart=/usr/local/bin/mvg serve
+LoadCredential=https:/var/lib/mysterium-gateway/tls/https.pem
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+UMask=0077
+Restart=on-failure
+RestartSec=5

@@ -1,0 +1,82 @@
+#!/usr/bin/python3
+"""Adapt the vendor tunnel to a forwarding-only routing table inside its namespace."""
+import ipaddress
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+TABLE = "281"
+ADMIN_KEYS = {"privatekey", "address", "mtu"}
+PEER_KEYS = {"publickey", "presharedkey", "endpoint", "allowedips", "persistentkeepalive"}
+
+
+def normalize(text):
+    lines = []
+    addresses = []
+    keys = set()
+    sections = []
+    for raw in text.splitlines():
+        line = raw.partition("#")[0].strip()
+        if not line:
+            continue
+        if line.startswith("["):
+            sections.append(line.lower())
+            lines.append(line)
+            if sections == ["[interface]"]:
+                lines.append(f"Table = {TABLE}")
+            continue
+        key, sep, value = line.partition("=")
+        if not sep or not sections:
+            raise ValueError("Invalid upstream WireGuard config")
+        key = key.strip().lower()
+        value = value.strip()
+        allowed = ADMIN_KEYS if sections[-1] == "[interface]" else PEER_KEYS
+        if key not in allowed:
+            continue
+        lines.append(line)
+        if key == "allowedips":
+            addresses.extend(ipaddress.ip_network(cidr.strip()) for cidr in value.split(","))
+        keys.add(key)
+    ipv4 = ipaddress.collapse_addresses(cidr for cidr in addresses if cidr.version == 4)
+    if (sections != ["[interface]", "[peer]"] or "address" not in keys
+            or list(ipv4) != [ipaddress.ip_network("0.0.0.0/0")]):
+        raise ValueError("Expected one upstream WireGuard peer covering all IPv4 traffic")
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    action, config = sys.argv[1:]
+    config = Path(config)
+    interface = config.stem
+    ns = os.stat("/proc/self/ns/net")
+    host = os.stat("/proc/1/ns/net")
+    if (action not in {"up", "down"} or not re.fullmatch(r"mvpn-[\w-]{1,10}\.conf", config.name)
+            or (ns.st_dev, ns.st_ino) == (host.st_dev, host.st_ino)):
+        raise ValueError("Gateway WireGuard adapter requires an isolated upstream namespace")
+    rule = ("ip", "-4", "rule")
+    selector = ("pref", "102", "oif", interface, "lookup", TABLE)
+    with tempfile.TemporaryDirectory(prefix="mvg-wg-") as temporary:
+        path = Path(temporary) / config.name
+        path.write_text(normalize(config.read_text()))
+        path.chmod(0o600)
+        if action == "down":
+            subprocess.run((*rule, "del", *selector), stderr=subprocess.DEVNULL, check=False)
+        status = subprocess.run(("/usr/bin/wg-quick", action, str(path)), check=False).returncode
+        if status:
+            return status
+        if action == "up":
+            status = subprocess.run((*rule, "add", *selector), check=False).returncode
+            if status:
+                subprocess.run(("/usr/bin/wg-quick", "down", str(path)), check=False)
+        return status
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError) as error:
+        print(str(error), file=sys.stderr)
+        sys.exit(1)

@@ -1,0 +1,13 @@
+#!/bin/bash
+set -euo pipefail
+if (( EUID != 0 )); then
+    exec sudo /usr/local/bin/mvg-update "$@"
+fi
+if (( $# != 0 )); then
+    echo 'Usage: sudo mvg-update' >&2
+    exit 2
+fi
+stage=$(mktemp)
+trap 'rm -f -- "$stage"' EXIT
+curl -fsSL https://raw.githubusercontent.com/waqaarhussain/mysterium-vpn/main/install.sh -o "$stage"
+bash "$stage" --update

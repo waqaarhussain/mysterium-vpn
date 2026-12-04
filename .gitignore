@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.conf.local
+*.mobileconfig
+*.pem
+*.key
+*.p12
+settings.json

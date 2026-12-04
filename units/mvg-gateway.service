@@ -1,0 +1,17 @@
+[Unit]
+Description=Mysterium VPN Gateway host networking
+Wants=network-online.target
+Requires=strongswan.service
+After=network-online.target strongswan.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/mvg boot
+TimeoutStartSec=300
+UMask=0077
+RuntimeDirectory=mysterium-gateway
+RuntimeDirectoryPreserve=yes
+
+[Install]
+WantedBy=multi-user.target
