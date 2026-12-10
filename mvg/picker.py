@@ -78,8 +78,12 @@ def print_invite(owner, state):
                              if value["expires"] > now and value["owner"] != owner}
         config["invites"][digest(code)] = dict(owner=owner, expires=now + 900)
         save(config)
-    print(f"Shared picker: https://{state['endpoint']}:8443/picker/")
-    print(f"One-time {'admin' if owner == 'admin' else 'device'} pairing code (15 minutes): {code}")
+    url = f"https://{state['endpoint']}:8443/picker/"
+    if owner == "admin":
+        print(f"Admin picker: {url}")
+        print(f"One-time admin pairing code (15 minutes): {code}")
+    else:
+        print(f"Private device link (pair within 15 minutes): {url}#pair={code}")
 
 
 def catalog(kind, country="", fresh=False):

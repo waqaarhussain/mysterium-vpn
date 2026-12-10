@@ -144,6 +144,7 @@ async function update() {
     if (!adminOpen) show('dashboard');
     for (const device of data.devices) render(device);
     if (!adminOpen) byId('notice').textContent = '';
+    return true;
   } catch (error) {
     if (error.status === 403 && !adminOpen) show('pair');
     else byId('notice').textContent = error.message;
@@ -173,5 +174,17 @@ for (const [formId, operation] of [['pair-form', 'pair'], ['admin-form', 'admin'
     }
   });
 }
-update();
-setInterval(update, 4500);
+async function launch() {
+  const invite = /^#pair=([A-Za-z0-9_-]{32})$/.exec(window.location.hash);
+  if (invite) {
+    history.replaceState(null, '', window.location.pathname + window.location.search);
+    try {
+      await api('pair', {code: invite[1]});
+    } catch (error) {
+      if (!await update()) byId('notice').textContent = error.message;
+      return;
+    }
+  }
+  await update();
+}
+launch().then(() => setInterval(update, 4500));

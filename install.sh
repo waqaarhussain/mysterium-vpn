@@ -52,7 +52,7 @@ curl -fsSL https://codeload.github.com/waqaarhussain/mysterium-vpn/tar.gz/refs/h
 mkdir "$stage/app"
 tar -xzf "$stage/source.tar.gz" -C "$stage/app" --strip-components=1 --no-same-owner
 app=$stage/app
-for script in "$app/install.sh" "$app/bin/mvg" "$app/bin/mvg-helper" "$app/bin/mvg-update"; do
+for script in "$app/install.sh" "$app/bin/mvg" "$app/bin/mvg-helper" "$app/bin/mvg-update" "$app/bin/new-device"; do
     bash -n "$script"
 done
 python3 -m compileall -q "$app/mvg" "$app/bin/wg-quick"
@@ -78,7 +78,7 @@ chmod 644 "$app/mvg/"picker.{html,css,js}
 chmod 755 "$app/bin/"*
 release=$base/releases/${stage##*.}
 mv "$app" "$release"
-install -m 755 "$release/bin/mvg" "$release/bin/mvg-helper" "$release/bin/mvg-update" /usr/local/bin/
+install -m 755 "$release/bin/mvg" "$release/bin/mvg-helper" "$release/bin/mvg-update" "$release/bin/new-device" /usr/local/bin/
 if [[ ! -e /usr/local/bin/helper && ! -L /usr/local/bin/helper ]]; then
     ln -s mvg-helper /usr/local/bin/helper
 fi

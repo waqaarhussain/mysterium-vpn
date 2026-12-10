@@ -1,3 +1,5 @@
+import contextlib
+import io
 import ipaddress
 import json
 import ssl
@@ -10,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from mvg import common, download, picker, profiles
+from mvg import common, download, main, picker, profiles
 
 
 class PickerTests(unittest.TestCase):
@@ -53,6 +55,41 @@ class PickerTests(unittest.TestCase):
                 self.control.handle("disconnect", one, {"device": "3"})
             with self.assertRaises(PermissionError):
                 self.control.handle("admin", one, {"pin": "test-pin"})
+
+    def test_unique_device_links_are_bound_to_the_named_slot(self):
+        links = []
+        for device in ("2", "3"):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                picker.print_invite(device, self.state)
+            links.append(output.getvalue().split("#pair=", 1)[1].strip())
+        self.assertNotEqual(*links)
+        sessions = [self.control.handle("pair", None, {"code": code})["token"] for code in links]
+        for session, owner in zip(sessions, ("2", "3")):
+            self.assertEqual(self.control.authenticate(session, "devices", {})[0], owner)
+
+    def test_new_device_only_prompts_for_name_and_reuses_an_existing_profile(self):
+        target = {"type": "residential", "country": "GB", "city": ""}
+        profile = self.path / "4" / "wireguard.conf"
+        profile.parent.mkdir()
+        profile.write_text("[Interface]\nPrivateKey = test\n")
+        with patch("builtins.input", return_value="Living room") as prompt, patch.object(
+            main, "initial_device_target", return_value=target
+        ) as authorize, patch.object(main.profiles, "pair_dir", return_value=profile.parent), patch.object(
+            main.profiles, "sync_profiles"
+        ), patch.object(main, "save_state") as save, patch.object(main, "execute") as qr, patch.object(
+            picker, "print_invite"
+        ) as invite:
+            main.new_device(self.state)
+            main.new_device(self.state)
+            self.assertEqual(prompt.call_count, 2)
+            self.assertEqual(self.state["clients"]["4"], "Living room")
+            self.assertEqual(self.state["locations"]["3"]["owner"], "4")
+            authorize.assert_called_once_with(3)
+            save.assert_called_once()
+            self.assertEqual(qr.call_args.args[:3], ("qrencode", "-t", "UTF8"))
+            self.assertEqual(qr.call_args.kwargs["data"], "[Interface]\nPrivateKey=test\n")
+            self.assertEqual([call.args[0] for call in invite.call_args_list], ["4", "4"])
 
     def test_admin_pairing_and_pin(self):
         token = self.pair("admin")

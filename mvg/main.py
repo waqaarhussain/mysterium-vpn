@@ -56,25 +56,43 @@ def location_label(location):
     return f'{location["name"]} ({location["country"]}{city}, {location["type"]})'
 
 
+def country_listing(slot, kind, auto_auth):
+    countries = network.cli(slot, "countries", "--ip-type", kind, capture=True, check=False)
+    if countries.returncode and auto_auth and "auth" in countries.stderr.lower():
+        print("Open the URL below and approve this device or location with your Mysterium subscription.",
+              flush=True)
+        network.cli(slot, "auth", timeout=330)
+        countries = network.cli(slot, "countries", "--ip-type", kind, capture=True, check=False)
+    if countries.returncode:
+        raise ValueError(countries.stderr.strip() or "Country list unavailable. Check subscription authentication.")
+    return countries.stdout
+
+
+def country_codes(listing):
+    # The CLI prints up to two columns of two-letter codes and country names.
+    return re.findall(r"(?:^| {4,})([A-Z]{2}) {2,}", listing, re.MULTILINE)
+
+
+def initial_device_target(slot):
+    with network.slot_lock(slot):
+        for kind in picker.TYPES:
+            available = country_codes(country_listing(slot, kind, auto_auth=True))
+            if available:
+                return {"type": kind, "country": "GB" if "GB" in available else sorted(available)[0],
+                        "city": ""}
+    raise ValueError("Mysterium returned no available countries for this device.")
+
+
 def available_target(slot, auto_auth):
     label = input("IP type [1 Residential, 2 Hosting]: ").strip() or "1"
     if label not in {"1", "2"}:
         raise ValueError("Select residential or hosting.")
     kind = "residential" if label == "1" else "hosting"
     with network.slot_lock(slot):
-        countries = network.cli(slot, "countries", "--ip-type", kind, capture=True, check=False)
-        if countries.returncode and auto_auth and "auth" in countries.stderr.lower():
-            print("Open the URL below and approve this location with your Mysterium subscription.", flush=True)
-            network.cli(slot, "auth", timeout=330)
-            countries = network.cli(slot, "countries", "--ip-type", kind, capture=True)
-        if countries.returncode:
-            raise ValueError(countries.stderr.strip() or "Country list unavailable. Check subscription authentication.")
-        print(countries.stdout.rstrip())
+        countries = country_listing(slot, kind, auto_auth)
+        print(countries.rstrip())
         country = input("Country code: ").strip().upper()
-        # The vendor prints up to two country columns. A column starts with a
-        # two-letter code followed by at least two spaces.
-        codes = re.findall(r"(?:^| {4,})([A-Z]{2}) {2,}", countries.stdout, re.MULTILINE)
-        if country not in codes:
+        if country not in country_codes(countries):
             raise ValueError("Choose a country code from the current list.")
         cities = network.cli(slot, "cities", "--country", country, "--ip-type", kind, capture=True).stdout
         print(cities.rstrip())
@@ -124,8 +142,7 @@ def show_profile(state):
     profile = profiles.pair_dir(int(slot), int(number))
     print(f"WireGuard: {profile / 'wireguard.conf'}")
     print(f"Apple TV: {profile / 'apple.mobileconfig'}")
-    source = (profile / "wireguard.conf").read_text()
-    execute("qrencode", "-t", "UTF8", "-l", "L", "-m", "1", data=source)
+    print_wireguard_qr(profile / "wireguard.conf")
     if input("Create a 10-minute HTTPS Apple TV download link? [y/N] ").strip().lower() == "y":
         print(download.publish(profile / "apple.mobileconfig", state["endpoint"]), flush=True)
 
@@ -178,11 +195,11 @@ def verify(state):
 
 def menu():
     actions = {"1": add_location, "2": add_client, "3": show_profile,
-               "4": verify, "5": manage_location, "6": profiles.sync_profiles}
+               "4": verify, "5": manage_location, "6": profiles.sync_profiles, "7": new_device}
     while True:
         print("\nMysterium VPN Gateway\n"
               "  1 Add location\n  2 Add client\n  3 Show QR and Apple TV profile\n"
-              "  4 Verify live exits\n  5 Manage location\n  6 Sync missing profiles\n  0 Exit")
+              "  4 Verify live exits\n  5 Manage location\n  6 Sync missing profiles\n  7 New device\n  0 Exit")
         option = input("Select: ").strip()
         if option == "0":
             return
@@ -194,34 +211,46 @@ def menu():
                 print(f"Unable to complete option {option}. {error}", file=sys.stderr)
 
 
-def picker_invite():
-    with locked(ROOT / "admin.lock"):
-        state = load_state()
-        address = picker.settings()["address"]
-        number = choose(state["clients"], "Client")
-        existing = next((slot for slot, location in state["locations"].items()
-                         if location.get("owner") == number), None)
-        if existing is None:
-            slot = next_id(state["locations"], SLOTS)
-            target = available_target(int(slot), auto_auth=True)
-            state["locations"][slot] = {"name": "Mysterium", "owner": number,
-                                         "picker_ipv4": address, **target}
-            save_state(state)
-        else:
-            slot = existing
-        profiles.sync_profiles(state)
-        profile_path = profiles.pair_dir(int(slot), int(number)) / "wireguard.conf"
-        print(f"WireGuard profile: {profile_path}")
-        execute("qrencode", "-t", "UTF8", "-l", "L", "-m", "1", data=profile_path.read_text())
-        picker.print_invite(number, state)
+def new_device(state):
+    device_name = name_prompt("Device name: ", ())
+    number = next((number for number, name in state["clients"].items()
+                   if name.casefold() == device_name.casefold()), None)
+    number = number or next_id(state["clients"], range(2, 255))
+    provision_device(state, number, device_name)
 
+
+def provision_device(state, number, name):
+    try:
+        address = picker.settings()["address"]
+    except FileNotFoundError as error:
+        raise ValueError("Enable the location picker first with sudo mvg picker-setup.") from error
+    slot = picker.paired_slots(state).get(number)
+    if slot is None:
+        slot = next_id(state["locations"], SLOTS)
+        target = initial_device_target(int(slot))
+        state["clients"].setdefault(number, name)
+        state["locations"][slot] = {"name": "Mysterium", "owner": number,
+                                     "picker_ipv4": address, **target}
+        save_state(state)
+    profiles.sync_profiles(state)
+    profile = profiles.pair_dir(int(slot), int(number)) / "wireguard.conf"
+    print(f"WireGuard profile for {state['clients'][number]}: {profile}", flush=True)
+    print_wireguard_qr(profile)
+    print("Open your device link, choose a location, then turn on its WireGuard tunnel.")
+    picker.print_invite(number, state)
+
+
+def print_wireguard_qr(profile):
+    # UTF-8 uses one column per module and combines two rows in one terminal line.
+    config = profile.read_text().replace(", ", ",").replace(" = ", "=")
+    execute("qrencode", "-t", "UTF8", "-l", "L", "-m", "1", data=config)
 
 
 def main():
     parser = argparse.ArgumentParser(description="Mysterium VPN Gateway")
     parser.add_argument("command", nargs="?", default="menu",
                         choices=("menu", "init", "boot", "worker", "sync", "verify", "tls", "serve",
-                                 "picker-setup", "picker-invite", "picker-admin", "picker-server", "picker-refresh"))
+                                 "picker-setup", "picker-invite", "new-device", "picker-admin", "picker-server", "picker-refresh"))
     parser.add_argument("values", nargs="*")
     arguments = parser.parse_args()
     command, values = arguments.command, arguments.values
@@ -242,8 +271,14 @@ def main():
         picker.setup()
     elif command == "picker-admin":
         picker.print_invite("admin", load_state())
-    elif command == "picker-invite":
-        picker_invite()
+    elif command in ("new-device", "picker-invite"):
+        with locked(ROOT / "admin.lock"):
+            state = load_state()
+            if command == "new-device":
+                new_device(state)
+            else:
+                number = choose(state["clients"], "Client")
+                provision_device(state, number, state["clients"][number])
     elif command == "menu":
         menu()
     elif command == "worker":
