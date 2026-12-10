@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1020">
+  <title>Mysterium Gateway</title>
+  <link rel="stylesheet" href="/picker/style.css">
+  <script src="/picker/app.js" defer></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="header">
+      <div class="brand"><span class="mark" aria-hidden="true">M</span><span>Mysterium Gateway</span></div>
+      <button type="button" id="admin-button" class="secondary">Admin</button>
+    </header>
+    <section id="pair" class="panel" hidden>
+      <h1>Pair this browser</h1>
+      <p>Enter the one-time code for your device.</p>
+      <form id="pair-form">
+        <label for="code">Pairing code</label>
+        <input id="code" name="code" required maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button class="primary" type="submit">Pair device</button>
+      </form>
+    </section>
+    <section id="unlock" class="panel" hidden>
+      <h1>Admin access</h1>
+      <form id="admin-form">
+        <label for="pin">Admin PIN or password</label>
+        <input id="pin" name="pin" type="password" required maxlength="128" autocomplete="current-password">
+        <button class="primary" type="submit">Unlock Admin</button>
+      </form>
+    </section>
+    <section id="dashboard" hidden>
+      <header class="section-header">
+        <h1 id="heading">VPN location</h1>
+        <p id="summary"></p>
+      </header>
+      <div id="devices" class="devices"></div>
+    </section>
+    <p id="notice" class="notice" role="status" aria-live="polite"></p>
+  </main>
+  <template id="card">
+    <article class="panel device">
+      <header class="device-header">
+        <div><h2></h2><p class="current"></p></div>
+        <span class="badge"></span>
+      </header>
+      <form>
+        <label>IP type<select name="type"><option value="residential">Residential</option><option value="hosting">Hosting</option></select></label>
+        <label>Country<select name="country" required></select></label>
+        <label>City<select name="city"><option value="">Any city</option></select></label>
+        <div class="actions">
+          <button type="submit" class="primary">Connect</button>
+          <button type="button" class="disconnect">Disconnect</button>
+        </div>
+      </form>
+      <p class="error" role="status"></p>
+    </article>
+  </template>
+</body>
+</html>

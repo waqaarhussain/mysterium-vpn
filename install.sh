@@ -74,6 +74,7 @@ getent group mvg-download >/dev/null || groupadd --system mvg-download
 id mvg-download >/dev/null 2>&1 || useradd --system --gid mvg-download --no-create-home --shell /usr/sbin/nologin mvg-download
 chmod 755 "$app" "$app/bin" "$app/mvg" "$app/vendor"
 find "$app/mvg" -type f -name '*.py' -exec chmod 644 {} +
+chmod 644 "$app/mvg/"picker.{html,css,js}
 chmod 755 "$app/bin/"*
 release=$base/releases/${stage##*.}
 mv "$app" "$release"
@@ -81,7 +82,7 @@ install -m 755 "$release/bin/mvg" "$release/bin/mvg-helper" "$release/bin/mvg-up
 if [[ ! -e /usr/local/bin/helper && ! -L /usr/local/bin/helper ]]; then
     ln -s mvg-helper /usr/local/bin/helper
 fi
-install -m 644 "$release/units/"*.service /etc/systemd/system/
+install -m 644 "$release/units/"*.service "$release/units/"*.timer /etc/systemd/system/
 ln -s "$release" "$stage/current"
 mv -Tf "$stage/current" "$base/current"
 systemctl daemon-reload
@@ -89,6 +90,9 @@ if [[ $mode == --install ]]; then
     /usr/local/bin/mvg init "$endpoint"
 fi
 systemctl enable --now strongswan.service mvg-gateway.service
+if [[ $mode == --update ]]; then
+    systemctl try-restart mvg-picker.service mvg-download.service
+fi
 # Keep active tunnels running across a source update. A reboot or a deliberate
 # gateway service restart applies changed host networking.
 printf '\nUse mvg-helper for the menu. Use sudo mvg-update for future updates.\n'

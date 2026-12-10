@@ -5,7 +5,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from .common import (APP, BYPASS, ROOT, SLOTS, TUNNEL_TABLE, WG, XFRM,
+from .common import (APP, BYPASS, ROOT, RUN, SLOTS, TUNNEL_TABLE, WG, XFRM,
                      XFRM_ID, execute, load_state, location_dir, locked,
                      namespace, output, pool, transit, veth, write_file)
 
@@ -196,9 +196,9 @@ def setup_host():
         execute("sysctl", "-qw", "net.ipv4.ip_forward=1")
 
 
-def cli(slot, *args, capture=False, check=True, timeout=90):
+def cli(slot, *args, capture=False, check=True, timeout=90, state_slot=None):
     # Keep vendor state and caches separate, including token refresh.
-    base = location_dir(slot)
+    base = location_dir(slot if state_slot is None else state_slot)
     base.mkdir(parents=True, mode=0o700, exist_ok=True)
     return ns(slot, "env", "-i", "HOME=/root", "LANG=C.UTF-8",
               f"XDG_CONFIG_HOME={base / 'config'}", f"XDG_CACHE_HOME={base / 'cache'}",
@@ -244,6 +244,7 @@ def worker(slot):
     args = ["connect", "--country", location["country"], "--ip-type", location["type"],
             f"--city={location['city']}"]
     stop = False
+    health = RUN / f"picker-exit-{slot}" if "owner" in location else None
 
     def request_stop(*_):
         nonlocal stop
@@ -253,6 +254,8 @@ def worker(slot):
     signal.signal(signal.SIGINT, request_stop)
     with slot_lock(slot):
         try:
+            if health:
+                health.unlink(missing_ok=True)
             clear_tunnels(slot)
             retry = 5
             while not stop:
@@ -262,10 +265,14 @@ def worker(slot):
                     while not stop and failures < 2:
                         try:
                             address = probe(slot)
+                            if health:
+                                write_file(health, address)
                             if failures or retry:
                                 print(f"Location {slot} live, exit {address}", flush=True)
                             failures = retry = 0
-                        except (subprocess.SubprocessError, ValueError):
+                        except (OSError, subprocess.SubprocessError, ValueError):
+                            if health:
+                                health.unlink(missing_ok=True)
                             failures += 1
                         for _ in range(15):
                             if stop:
@@ -280,6 +287,8 @@ def worker(slot):
                         break
                     time.sleep(1)
         finally:
+            if health:
+                health.unlink(missing_ok=True)
             try:
                 cli(slot, "disconnect", check=False, timeout=15)
             finally:

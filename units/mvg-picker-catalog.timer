@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh available Mysterium countries and recently viewed cities
+
+[Timer]
+OnBootSec=2min
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target

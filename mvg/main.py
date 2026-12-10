@@ -5,7 +5,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-from . import download, network, profiles
+from . import download, network, picker, profiles
 from .common import ROOT, SLOTS, execute, load_state, locked, save_state, validate_endpoint
 
 
@@ -118,7 +118,9 @@ def add_client(state):
 
 def show_profile(state):
     number = choose(state["clients"], "Client")
-    slot = choose(state["locations"], "Location", location_label)
+    locations = {slot: location for slot, location in state["locations"].items()
+                 if location.get("owner", number) == number}
+    slot = choose(locations, "Location", location_label)
     profile = profiles.pair_dir(int(slot), int(number))
     print(f"WireGuard: {profile / 'wireguard.conf'}")
     print(f"Apple TV: {profile / 'apple.mobileconfig'}")
@@ -192,10 +194,34 @@ def menu():
                 print(f"Unable to complete option {option}. {error}", file=sys.stderr)
 
 
+def picker_invite():
+    with locked(ROOT / "admin.lock"):
+        state = load_state()
+        address = picker.settings()["address"]
+        number = choose(state["clients"], "Client")
+        existing = next((slot for slot, location in state["locations"].items()
+                         if location.get("owner") == number), None)
+        if existing is None:
+            slot = next_id(state["locations"], SLOTS)
+            target = available_target(int(slot), auto_auth=True)
+            state["locations"][slot] = {"name": "Mysterium", "owner": number,
+                                         "picker_ipv4": address, **target}
+            save_state(state)
+        else:
+            slot = existing
+        profiles.sync_profiles(state)
+        profile_path = profiles.pair_dir(int(slot), int(number)) / "wireguard.conf"
+        print(f"WireGuard profile: {profile_path}")
+        execute("qrencode", "-t", "UTF8", "-l", "L", "-m", "1", data=profile_path.read_text())
+        picker.print_invite(number, state)
+
+
+
 def main():
     parser = argparse.ArgumentParser(description="Mysterium VPN Gateway")
     parser.add_argument("command", nargs="?", default="menu",
-                        choices=("menu", "init", "boot", "worker", "sync", "verify", "tls", "serve"))
+                        choices=("menu", "init", "boot", "worker", "sync", "verify", "tls", "serve",
+                                 "picker-setup", "picker-invite", "picker-admin", "picker-server", "picker-refresh"))
     parser.add_argument("values", nargs="*")
     arguments = parser.parse_args()
     command, values = arguments.command, arguments.values
@@ -208,7 +234,17 @@ def main():
     if os.geteuid() != 0:
         parser.error("Run this command with sudo.")
     os.umask(0o077)
-    if command == "menu":
+    if command == "picker-server":
+        picker.serve()
+    elif command == "picker-refresh":
+        picker.refresh()
+    elif command == "picker-setup":
+        picker.setup()
+    elif command == "picker-admin":
+        picker.print_invite("admin", load_state())
+    elif command == "picker-invite":
+        picker_invite()
+    elif command == "menu":
         menu()
     elif command == "worker":
         slot = int(values[0])

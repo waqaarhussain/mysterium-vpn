@@ -116,14 +116,19 @@ def apple_profile(endpoint, identity, display, ca, pkcs12, password):
                                   PayloadContent=[authority, certificate, vpn]))
 
 
-def wireguard_config(endpoint, slot, number, private_key, public_key):
+def wireguard_config(endpoint, slot, number, private_key, public_key, picker_ipv4=None):
+    routes = ["0.0.0.0/0"]
+    if picker_ipv4:
+        default = ipaddress.IPv4Network("0.0.0.0/0")
+        routes = [str(route) for route in default.address_exclude(ipaddress.IPv4Network(picker_ipv4))]
+    allowed_ips = ", ".join([*routes, "::/0"])
     return f"""[Interface]
 PrivateKey = {private_key}
 Address = {client_ip(slot, number)}/32, {client_ip(slot, number, ipv6=True)}/128
 MTU = 1280
 [Peer]
 PublicKey = {public_key}
-AllowedIPs = 0.0.0.0/0, ::/0
+AllowedIPs = {allowed_ips}
 Endpoint = {endpoint}:51820
 PersistentKeepalive = 25
 """
@@ -146,7 +151,8 @@ def generate_pair(state, slot, number, display, server_public):
         private = output("wg", "genkey")
         public = output("wg", "pubkey", data=private + "\n")
         endpoint = state["endpoint"]
-        write_file(files / "wireguard.conf", wireguard_config(endpoint, slot, number, private, server_public))
+        write_file(files / "wireguard.conf", wireguard_config(endpoint, slot, number, private, server_public,
+                       state["locations"][str(slot)].get("picker_ipv4")))
         write_file(files / "wireguard.pub", public + "\n")
         sign(staging, "client", identity, "DNS:" + identity, "clientAuth", pki)
         password = secrets.token_urlsafe(18)
@@ -211,6 +217,8 @@ def sync_profiles(state):
     for slot, location in state["locations"].items():
         slot = int(slot)
         for number, name in state["clients"].items():
+            if location.get("owner", number) != number:
+                continue
             number = int(number)
             generate_pair(state, slot, number, f'{name} | {location["name"]}', server_public)
             directory = pair_dir(slot, number)

@@ -1,0 +1,140 @@
+import ipaddress
+import json
+import ssl
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from mvg import common, download, picker, profiles
+
+
+class PickerTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = Path(self.directory.name)
+        self.roots = patch.multiple(picker, ROOT=self.path, RUN=self.path)
+        self.roots.start()
+        self.addCleanup(self.roots.stop)
+        self.state = {"endpoint": "vpn.example.test", "clients": {"2": "iPhone", "3": "iPad"},
+                      "locations": {"1": {"owner": "2", "type": "hosting", "country": "US", "city": "New York"},
+                                    "2": {"owner": "3", "type": "residential", "country": "CA", "city": ""}}}
+        self.control = picker.Control()
+        self.addCleanup(self.control.pool.shutdown)
+        self.tokens = {}
+        config = dict(address="192.0.2.1", salt="ab" * 16, invites={}, sessions={})
+        config["pin"] = picker.password_hash("test-pin", config["salt"])
+        for index, owner in enumerate(("2", "3", "admin")):
+            code = str(index) * 32
+            config["invites"][picker.digest(code)] = {"owner": owner, "expires": 9e9}
+            self.tokens[owner] = code
+        picker.save(config)
+
+    def pair(self, owner):
+        return self.control.handle("pair", None, {"code": self.tokens[owner]})["token"]
+
+    def test_one_time_pairing_and_device_access(self):
+        one = self.pair("2")
+        two = self.pair("3")
+        with self.assertRaises(PermissionError):
+            self.pair("2")
+        with patch.object(picker, "load_state", return_value=self.state), patch.object(
+            picker, "command", return_value=SimpleNamespace(returncode=1)
+        ):
+            devices = self.control.handle("devices", one, {})["devices"]
+            self.assertEqual([item["name"] for item in devices], ["iPhone"])
+            self.assertEqual([item["name"] for item in self.control.handle("devices", two, {})["devices"]], ["iPad"])
+            with self.assertRaises(PermissionError):
+                self.control.handle("disconnect", one, {"device": "3"})
+            with self.assertRaises(PermissionError):
+                self.control.handle("admin", one, {"pin": "test-pin"})
+
+    def test_admin_pairing_and_pin(self):
+        token = self.pair("admin")
+        with patch.object(picker, "load_state", return_value=self.state), patch.object(
+            picker, "command", return_value=SimpleNamespace(returncode=1)
+        ):
+            self.assertEqual(self.control.handle("devices", token, {})["devices"], [])
+            with self.assertRaises(PermissionError):
+                self.control.handle("admin", token, {"pin": "wrong"})
+            self.assertTrue(self.control.handle("admin", token, {"pin": "test-pin"})["admin"])
+            self.assertEqual([item["name"] for item in self.control.handle("devices", token, {})["devices"]],
+                             ["iPhone", "iPad"])
+
+    def test_switch_and_disconnect_only_touch_assigned_slot(self):
+        def catalog(kind, country="", fresh=False):
+            self.assertTrue(fresh)
+            return {"values": ["Paris"] if country else ["FR"]}
+
+        with patch.object(picker, "catalog", side_effect=catalog), patch.object(
+            picker, "load_state", return_value=self.state
+        ), patch.object(picker, "save_state"), patch.object(
+            picker, "command", return_value=SimpleNamespace(returncode=0)
+        ) as command:
+            original = dict(self.state["locations"]["2"])
+            self.control.change("2", "1", "connect", {"country": "FR", "city": "Paris", "type": "hosting"})
+            self.control.change("2", "1", "disconnect", {})
+            self.assertFalse(self.control.jobs["1"]["error"])
+            self.assertEqual(self.state["locations"]["1"]["city"], "Paris")
+            self.assertEqual(self.state["locations"]["2"], original)
+            self.assertEqual([call.args for call in command.call_args_list if "mvg-location@1.service" in call.args],
+                             [("stop", "mvg-location@1.service"), ("enable", "--now", "mvg-location@1.service"),
+                              ("disable", "--now", "mvg-location@1.service")])
+
+    def test_shared_https_link_cookie_and_cross_origin_rejection(self):
+        cert, key = self.path / "cert.pem", self.path / "key.pem"
+        common.execute("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                       "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+                       "-out", str(cert), "-keyout", str(key), capture=True)
+        trusted = ssl.create_default_context(cafile=str(cert))
+        def transport(message):
+            try:
+                return 200, self.control.handle(*json.loads(message))
+            except PermissionError as error:
+                return 403, {"error": str(error)}
+
+        with download.Server(
+            ("127.0.0.1", 0), download.context(cert, key), self.path
+        ) as web, patch.object(download, "picker_request", side_effect=transport), patch.object(
+            picker, "load_state", return_value=self.state
+        ), patch.object(picker, "command", return_value=SimpleNamespace(returncode=1)):
+            threading.Thread(target=web.serve_forever, daemon=True).start()
+            origin = f"https://127.0.0.1:{web.server_port}"
+            try:
+                with urllib.request.urlopen(origin + "/picker/", context=trusted) as page:
+                    self.assertIn(b"Mysterium Gateway", page.read())
+                    self.assertIn("frame-ancestors 'none'", page.headers["Content-Security-Policy"])
+
+                def post(operation, body, sender=origin, cookie=""):
+                    request = urllib.request.Request(origin + "/picker/api/" + operation,
+                        data=json.dumps(body).encode(), headers={"Origin": sender, "Cookie": cookie,
+                                                                "Content-Type": "application/json"})
+                    return urllib.request.urlopen(request, context=trusted)
+
+                with self.assertRaises(urllib.error.HTTPError) as rejected:
+                    post("pair", {"code": self.tokens["2"]}, sender="https://outside.example")
+                self.assertEqual(rejected.exception.code, 403)
+                with post("pair", {"code": self.tokens["2"]}) as response:
+                    self.assertEqual(json.load(response), {})
+                    session = response.headers["Set-Cookie"]
+                    self.assertIn("HttpOnly; SameSite=Strict", session)
+                with post("devices", {}, cookie=session.split(";")[0]) as response:
+                    self.assertEqual([device["name"] for device in json.load(response)["devices"]], ["iPhone"])
+            finally:
+                web.shutdown()
+
+    def test_picker_profile_routes_only_portal_address_outside_ipv4_tunnel(self):
+        config = profiles.wireguard_config("vpn.example.test", 1, 2, "key", "peer", "192.0.2.42")
+        line = next(line for line in config.splitlines() if line.startswith("AllowedIPs"))
+        ipv4 = [ipaddress.ip_network(item) for item in line.split(" = ")[1].split(", ") if ":" not in item]
+        self.assertEqual(sum(route.num_addresses for route in ipv4), 2**32 - 1)
+        self.assertFalse(any(ipaddress.IPv4Address("192.0.2.42") in route for route in ipv4))
+
+
+if __name__ == "__main__":
+    unittest.main()

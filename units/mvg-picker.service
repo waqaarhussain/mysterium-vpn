@@ -1,0 +1,14 @@
+[Unit]
+Description=Mysterium location picker control service
+Requires=mvg-gateway.service
+After=mvg-gateway.service
+ConditionPathExists=/var/lib/mysterium-gateway/picker.json
+
+[Service]
+ExecStart=/usr/local/bin/mvg picker-server
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -101,3 +101,16 @@ cp tests/isolated_cli_test.go /tmp/mystvpn-032-test/cmd/mystvpn/gateway_isolatio
 ```
 
 The mock test authorises ten CLI processes, confirms ten different WireGuard keys and reconnects one slot with the other nine sessions intact. The fake tunnel runner leaves network interfaces alone. The gateway tests exercise routing rule generation, real WireGuard keys, Apple plist and PKCS#12 generation, profile backfill in both directions, and tokenised HTTPS downloads. Linux kernel routing and strongSwan handshakes still require the VPS validation above.
+
+## Mobile location picker
+
+Run the installer above for a new VPS or update an existing gateway with `sudo mvg-update`. Set up trusted HTTPS as described above and open TCP 8443. Use a hostname with one stable public IPv4 address and a matching certificate.
+
+1. Run `sudo mvg picker-setup`. Enter your admin PIN locally and approve the Mysterium browser request for catalogue access. Open the printed **shared picker URL** and enter the one-time admin pairing code on your own browser. Tap **Admin** and enter your PIN to unlock the device list.
+2. Register each device in `mvg-helper` option 2. Run `sudo mvg picker-invite` and select a registered device. The first time, authorise its dedicated Mysterium slot and scan the printed **Mysterium** profile into WireGuard on that device. New invites for the same device reuse its WireGuard profile.
+3. Send each person the same picker URL and their own one-time pairing code privately. They enter it once in their browser and can then choose their country's city, change IP type or disconnect that device. Admin can view every registered device and control every device with a picker profile. An unprovisioned device is marked **Setup needed**. The picker can be saved from Safari to the Home Screen.
+4. Use the **Connect** and **Disconnect** buttons to start or stop the device's Mysterium exit. The user can also turn WireGuard itself off in the WireGuard app. Disconnecting in the picker blocks ordinary tunnel internet until another exit connects. The existing `45.88.89.23` exception still applies. The picker profile sends traffic to the VPS's public IPv4 address outside WireGuard so the HTTPS control page can be reached during an exit outage, subject to the device having working DNS.
+
+Every picker device has a dedicated location slot. The ten slots are shared with existing fixed-location profiles. The catalogue can show more destinations than the number of available slots. The hourly timer refreshes residential and hosting countries plus cities for configured and recently viewed countries. Opening a country loads its cities on demand. Connecting verifies the target again while the current tunnel is still up. This version uses the existing VPS HTTPS endpoint. The admin PIN is entered on the VPS and stored as a salted hash. It only unlocks a browser already paired with an admin code. `sudo mvg picker-admin` issues a new admin pairing code.
+
+The initial VPS acceptance test should use two picker devices. Switch one while the other streams. Confirm the other exit remains healthy, the picker loads when its own exit is disconnected, and each device browser sees only its device. Also verify **Admin** can switch or disconnect both devices after entering the PIN.

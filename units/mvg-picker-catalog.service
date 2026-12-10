@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh the Mysterium location catalogue
+Requires=mvg-gateway.service
+After=mvg-gateway.service
+ConditionPathExists=/var/lib/mysterium-gateway/picker.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/mvg picker-refresh
+TimeoutStartSec=5min
+UMask=0077
