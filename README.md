@@ -27,17 +27,17 @@ Keep the provider's existing SSH allowance. If your host firewall drops forwardi
 
 Type `helper` to open the 12-option Mysterium menu. If another tool already owns `helper` on the VPS, type `mvg-helper`.
 
-1. **Add location.** Name the location, select residential or hosting, and approve the official browser authorisation when prompted. Pick a country and optionally an exact city/state identifier from the live CLI list. Complete authorisation separately for each location using the same subscription. Never share the browser approval URL or account token.
-2. **Add client.** Save a device name. The helper generates its WireGuard and IKEv2 profiles for every saved location. When you add a location later, it generates profiles for every client already saved. A sync leaves existing keys and profiles intact.
-3. **Show QR and Apple TV profile.** Select a client and location. Scan the compact QR with WireGuard or use the Apple profile. The profiles and QR contain private credentials.
+1. **Configure HTTPS.** Enter the paths to your existing certificate chain and private key.
+2. **Set up location picker.** Authorise access to the Mysterium location catalogue and pair your admin browser.
+3. **New device or fresh pairing link.** Create a WireGuard profile and private link, or enter an existing device name to issue a fresh link.
 4. **Verify live exits.** Check the VPS IP and each saved location in parallel using an independent HTTPS IPv4 probe. Service status alone only shows local state.
 5. **Manage location.** Start, pause, reauthorise or change the target. Changing the exit of a saved location keeps its profile credentials and display name.
 6. **Sync missing profiles.** Retry generation or registration after an interrupted run. Profile files already created are reused.
-7. **New device or fresh pairing link.** Create a WireGuard profile and private link, or enter an existing device name to issue a fresh link.
-8. **Set up location picker.** Authorise access to the Mysterium location catalogue and pair your admin browser.
-9. **Create admin pairing link.** Print a fresh one-time admin pairing code.
-10. **Refresh location catalogue.** Request up-to-date countries and cities.
-11. **Configure HTTPS.** Enter the paths to your existing certificate chain and private key.
+7. **Add location.** Name the location, select residential or hosting, and approve the official browser authorisation when prompted. Pick a country and optionally an exact city/state identifier from the live CLI list. Complete authorisation separately for each location using the same subscription. Never share the browser approval URL or account token.
+8. **Add client.** Save a device name. The helper generates its WireGuard and IKEv2 profiles for every saved location. When you add a location later, it generates profiles for every client already saved. A sync leaves existing keys and profiles intact.
+9. **Show QR and Apple TV profile.** Select a client and location. Scan the compact QR with WireGuard or use the Apple profile. The profiles and QR contain private credentials.
+10. **Create admin pairing link.** Print a fresh one-time admin pairing code.
+11. **Refresh location catalogue.** Request up-to-date countries and cities.
 12. **Update gateway.** Install the latest gateway release and reopen the menu.
 
 Enabled upstream locations start after a reboot. The service checks actual upstream HTTPS traffic, retries a failed tunnel, and preserves the selected country, city and IP type when reconnecting. A paused location stays paused through reboot. The gateway never changes a location to another country as fallback.
@@ -52,7 +52,7 @@ sudo certbot certonly --standalone -d vpn.example.net
 sudo mvg tls /etc/letsencrypt/live/vpn.example.net/fullchain.pem /etc/letsencrypt/live/vpn.example.net/privkey.pem
 ```
 
-Open TCP 8443 for the device and request a link in helper option 3. Each link is a random bearer URL, expires after ten minutes and is cleared on reboot. The download service uses TLS, serves only minted profiles and omits access logging. Keep the URL private while it is valid. Re-run `mvg tls` after certificate renewal or use the same command in the certificate's deploy hook. You can also securely transfer the local `.mobileconfig` file instead.
+Open TCP 8443 for the device and request a link in helper option 9. Each link is a random bearer URL, expires after ten minutes and is cleared on reboot. The download service uses TLS, serves only minted profiles and omits access logging. Keep the URL private while it is valid. Re-run `mvg tls` after certificate renewal or use the same command in the certificate's deploy hook. You can also securely transfer the local `.mobileconfig` file instead.
 
 ## Routing and DNS
 
@@ -113,7 +113,7 @@ The mock test authorises ten CLI processes, confirms ten different WireGuard key
 Run the installer above for a new VPS or update an existing gateway with `sudo mvg-update`. Set up trusted HTTPS as described above and open TCP 8443. Use a hostname with one stable public IPv4 address and a matching certificate.
 
 1. Run `sudo mvg picker-setup`. Enter your admin PIN locally and approve the Mysterium browser request for catalogue access. Open the printed **admin picker URL** and enter the one-time admin pairing code on your own browser. Tap **Admin** and enter your PIN to unlock the device list.
-2. Run `new-device` or choose **7 New device** in `mvg-helper`. Enter the device name. Approve the official Mysterium sign-in if prompted. The command prints a half-height terminal QR for the WireGuard profile and a private device link. Scan the QR into WireGuard and give the link to that device’s user. If your terminal is narrow, widen it to keep the QR from wrapping. The saved `.conf` path is also printed.
+2. Run `new-device` or choose **3 New device** in `mvg-helper`. Enter the device name. Approve the official Mysterium sign-in if prompted. The command prints a half-height terminal QR for the WireGuard profile and a private device link. Scan the QR into WireGuard and give the link to that device’s user. If your terminal is narrow, widen it to keep the QR from wrapping. The saved `.conf` path is also printed.
 3. The device’s private link pairs its browser automatically when opened within 15 minutes. After pairing, that browser can revisit the picker and choose its country, city and IP type or disconnect. Run `new-device` with the same name to issue a fresh link with the same profile. Admin can view all registered devices, including any marked **Setup needed**.
 4. Use the **Connect** and **Disconnect** buttons to start or stop the device's Mysterium exit. The user can also turn WireGuard itself off in the WireGuard app. Disconnecting in the picker blocks ordinary tunnel internet until another exit connects. The existing `45.88.89.23` exception still applies. The picker profile sends traffic to the VPS's public IPv4 address outside WireGuard so the HTTPS control page can be reached during an exit outage, subject to the device having working DNS.
 

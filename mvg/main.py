@@ -208,28 +208,31 @@ def update_gateway():
 
 
 def menu():
+    setup_actions = (
+        ("Configure HTTPS", configure_https),
+        ("Set up location picker", picker.setup),
+    )
     device_actions = (
-        ("Add location", add_location),
-        ("Add client for fixed locations", add_client),
-        ("Show WireGuard QR and Apple TV profile", show_profile),
+        ("New device or fresh pairing link", new_device),
         ("Verify live exits", verify),
         ("Manage location", manage_location),
         ("Sync missing profiles", profiles.sync_profiles),
-        ("New device or fresh pairing link", new_device),
+        ("Add location", add_location),
+        ("Add client for fixed locations", add_client),
+        ("Show WireGuard QR and Apple TV profile", show_profile),
     )
     maintenance_actions = (
-        ("Set up location picker", picker.setup),
         ("Create admin pairing link", lambda: picker.print_invite("admin", load_state())),
         ("Refresh location catalogue", picker.refresh),
-        ("Configure HTTPS", configure_https),
         ("Update gateway", update_gateway),
     )
-    actions = device_actions + maintenance_actions
+    actions = setup_actions + device_actions + maintenance_actions
+    last_device_option = len(setup_actions) + len(device_actions)
     while True:
         print("\nMysterium VPN Gateway")
         for number, (label, _) in enumerate(actions, 1):
-            if number == len(device_actions) + 1:
-                print("\nSetup and maintenance")
+            if number == last_device_option + 1:
+                print("\nMaintenance")
             print(f"  {number:2}  {label}")
         print("   0  Exit")
         option = input("Select: ").strip()
@@ -240,7 +243,7 @@ def menu():
         number = int(option)
         _, action = actions[number - 1]
         try:
-            if number <= len(device_actions):
+            if len(setup_actions) < number <= last_device_option:
                 with locked(ROOT / "admin.lock"):
                     action(load_state())
             else:
