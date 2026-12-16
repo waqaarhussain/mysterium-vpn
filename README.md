@@ -25,7 +25,7 @@ Keep the provider's existing SSH allowance. If your host firewall drops forwardi
 
 ## Helper
 
-Run `mvg-helper` or `helper` if that command was free at install.
+Type `helper` to open the 12-option Mysterium menu. If another tool already owns `helper` on the VPS, type `mvg-helper`.
 
 1. **Add location.** Name the location, select residential or hosting, and approve the official browser authorisation when prompted. Pick a country and optionally an exact city/state identifier from the live CLI list. Complete authorisation separately for each location using the same subscription. Never share the browser approval URL or account token.
 2. **Add client.** Save a device name. The helper generates its WireGuard and IKEv2 profiles for every saved location. When you add a location later, it generates profiles for every client already saved. A sync leaves existing keys and profiles intact.
@@ -33,6 +33,12 @@ Run `mvg-helper` or `helper` if that command was free at install.
 4. **Verify live exits.** Check the VPS IP and each saved location in parallel using an independent HTTPS IPv4 probe. Service status alone only shows local state.
 5. **Manage location.** Start, pause, reauthorise or change the target. Changing the exit of a saved location keeps its profile credentials and display name.
 6. **Sync missing profiles.** Retry generation or registration after an interrupted run. Profile files already created are reused.
+7. **New device or fresh pairing link.** Create a WireGuard profile and private link, or enter an existing device name to issue a fresh link.
+8. **Set up location picker.** Authorise access to the Mysterium location catalogue and pair your admin browser.
+9. **Create admin pairing link.** Print a fresh one-time admin pairing code.
+10. **Refresh location catalogue.** Request up-to-date countries and cities.
+11. **Configure HTTPS.** Enter the paths to your existing certificate chain and private key.
+12. **Update gateway.** Install the latest gateway release and reopen the menu.
 
 Enabled upstream locations start after a reboot. The service checks actual upstream HTTPS traffic, retries a failed tunnel, and preserves the selected country, city and IP type when reconnecting. A paused location stays paused through reboot. The gateway never changes a location to another country as fallback.
 

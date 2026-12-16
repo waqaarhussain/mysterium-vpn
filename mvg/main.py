@@ -193,22 +193,60 @@ def verify(state):
     return bool(host and exits and all(exits) and host not in exits)
 
 
+def configure_https():
+    certificate = input("Full certificate chain path: ").strip()
+    key = input("Private key path: ").strip()
+    if not certificate or not key:
+        raise ValueError("Enter both certificate paths.")
+    with locked(ROOT / "admin.lock"):
+        download.configure(certificate, key)
+
+
+def update_gateway():
+    execute("/usr/local/bin/mvg-update")
+    os.execv("/usr/local/bin/mvg", ["/usr/local/bin/mvg", "menu"])
+
+
 def menu():
-    actions = {"1": add_location, "2": add_client, "3": show_profile,
-               "4": verify, "5": manage_location, "6": profiles.sync_profiles, "7": new_device}
+    device_actions = (
+        ("Add location", add_location),
+        ("Add client for fixed locations", add_client),
+        ("Show WireGuard QR and Apple TV profile", show_profile),
+        ("Verify live exits", verify),
+        ("Manage location", manage_location),
+        ("Sync missing profiles", profiles.sync_profiles),
+        ("New device or fresh pairing link", new_device),
+    )
+    maintenance_actions = (
+        ("Set up location picker", picker.setup),
+        ("Create admin pairing link", lambda: picker.print_invite("admin", load_state())),
+        ("Refresh location catalogue", picker.refresh),
+        ("Configure HTTPS", configure_https),
+        ("Update gateway", update_gateway),
+    )
+    actions = device_actions + maintenance_actions
     while True:
-        print("\nMysterium VPN Gateway\n"
-              "  1 Add location\n  2 Add client\n  3 Show QR and Apple TV profile\n"
-              "  4 Verify live exits\n  5 Manage location\n  6 Sync missing profiles\n  7 New device\n  0 Exit")
+        print("\nMysterium VPN Gateway")
+        for number, (label, _) in enumerate(actions, 1):
+            if number == len(device_actions) + 1:
+                print("\nSetup and maintenance")
+            print(f"  {number:2}  {label}")
+        print("   0  Exit")
         option = input("Select: ").strip()
         if option == "0":
             return
-        if option in actions:
-            try:
+        if option not in {str(number) for number in range(1, len(actions) + 1)}:
+            continue
+        number = int(option)
+        _, action = actions[number - 1]
+        try:
+            if number <= len(device_actions):
                 with locked(ROOT / "admin.lock"):
-                    actions[option](load_state())
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
-                print(f"Unable to complete option {option}. {error}", file=sys.stderr)
+                    action(load_state())
+            else:
+                action()
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f"Unable to complete option {option}. {error}", file=sys.stderr)
 
 
 def new_device(state):
