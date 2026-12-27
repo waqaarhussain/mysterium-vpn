@@ -14,7 +14,7 @@ from http.cookies import CookieError, SimpleCookie
 from .common import ROOT, RUN, execute, write_file
 from .picker import SESSION_AGE, SOCKET
 
-PORT = 8443
+PORT = 18443
 LIFETIME = 600
 TOKEN = re.compile(r"/([A-Za-z0-9_-]{32})\.mobileconfig")
 DOWNLOADS = RUN / "downloads"
@@ -27,18 +27,9 @@ def context(cert, key=None):
     return tls
 
 
-def configure(cert, key):
-    tls_dir = ROOT / "tls"
-    execute("openssl", "x509", "-noout", "-checkend", "0", "-in", cert)
-    context(cert, key)
-    bundle = Path(cert).read_bytes().rstrip() + b"\n" + Path(key).read_bytes()
-    write_file(tls_dir / "https.pem", bundle)
-    execute("systemctl", "restart", "mvg-download.service")
-
-
 def publish(profile, endpoint):
-    if not (ROOT / "tls" / "https.pem").is_file():
-        raise ValueError("Configure a trusted HTTPS certificate first with sudo mvg tls FULLCHAIN KEY.")
+    if execute("systemctl", "is-active", "--quiet", "mvg-caddy.service", check=False).returncode:
+        raise ValueError("Caddy HTTPS is not running.")
     execute("systemctl", "start", "mvg-download.service")
     DOWNLOADS.mkdir(mode=0o750, exist_ok=True, parents=True)
     group = grp.getgrnam("mvg-download").gr_gid
@@ -50,7 +41,7 @@ def publish(profile, endpoint):
     destination = DOWNLOADS / (token + ".mobileconfig")
     write_file(destination, profile.read_bytes(), 0o640)
     os.chown(destination, 0, group)
-    return f"https://{endpoint}:{PORT}/{destination.name}"
+    return f"https://{endpoint}/{destination.name}"
 
 
 def picker_request(message):
@@ -158,7 +149,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server(ThreadingHTTPServer):
-    def __init__(self, address, tls, directory=DOWNLOADS):
+    def __init__(self, address, tls=None, directory=DOWNLOADS):
         self.tls = tls
         self.directory = directory
         self.workers = threading.BoundedSemaphore(16)
@@ -177,8 +168,11 @@ class Server(ThreadingHTTPServer):
     def process_request_thread(self, request, address):
         try:
             request.settimeout(5)
-            with self.tls.wrap_socket(request, server_side=True) as connection:
-                self.finish_request(connection, address)
+            if self.tls is None:
+                self.finish_request(request, address)
+            else:
+                with self.tls.wrap_socket(request, server_side=True) as connection:
+                    self.finish_request(connection, address)
         except OSError:
             pass
         finally:
@@ -187,7 +181,6 @@ class Server(ThreadingHTTPServer):
 
 
 def serve():
-    credentials = Path(os.environ["CREDENTIALS_DIRECTORY"])
-    tls = context(credentials / "https")
-    with Server(("0.0.0.0", PORT), tls) as server:
+    # Public TLS terminates in Caddy. Never bind this HTTP service publicly.
+    with Server(("127.0.0.1", PORT)) as server:
         server.serve_forever()

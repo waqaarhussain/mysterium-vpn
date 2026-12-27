@@ -17,6 +17,7 @@ XFRM = "mvg-ipsec"
 XFRM_ID = 279
 TUNNEL_TABLE = 281
 SLOTS = range(1, 11)
+IP_TYPE = "residential"
 
 
 def execute(*args, capture=False, check=True, data=None, timeout=None, env=None):

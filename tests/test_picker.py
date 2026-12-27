@@ -24,7 +24,7 @@ class PickerTests(unittest.TestCase):
         self.roots.start()
         self.addCleanup(self.roots.stop)
         self.state = {"endpoint": "vpn.example.test", "clients": {"2": "iPhone", "3": "iPad"},
-                      "locations": {"1": {"owner": "2", "type": "hosting", "country": "US", "city": "New York"},
+                      "locations": {"1": {"owner": "2", "type": "residential", "country": "US", "city": "New York"},
                                     "2": {"owner": "3", "type": "residential", "country": "CA", "city": ""}}}
         self.control = picker.Control()
         self.addCleanup(self.control.pool.shutdown)
@@ -62,6 +62,7 @@ class PickerTests(unittest.TestCase):
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 picker.print_invite(device, self.state)
+            self.assertIn("https://vpn.example.test/picker/#pair=", output.getvalue())
             links.append(output.getvalue().split("#pair=", 1)[1].strip())
         self.assertNotEqual(*links)
         sessions = [self.control.handle("pair", None, {"code": code})["token"] for code in links]
@@ -114,7 +115,7 @@ class PickerTests(unittest.TestCase):
             picker, "command", return_value=SimpleNamespace(returncode=0)
         ) as command:
             original = dict(self.state["locations"]["2"])
-            self.control.change("2", "1", "connect", {"country": "FR", "city": "Paris", "type": "hosting"})
+            self.control.change("2", "1", "connect", {"country": "FR", "city": "Paris", "type": "residential"})
             self.control.change("2", "1", "disconnect", {})
             self.assertFalse(self.control.jobs["1"]["error"])
             self.assertEqual(self.state["locations"]["1"]["city"], "Paris")
@@ -122,6 +123,20 @@ class PickerTests(unittest.TestCase):
             self.assertEqual([call.args for call in command.call_args_list if "mvg-location@1.service" in call.args],
                              [("stop", "mvg-location@1.service"), ("enable", "--now", "mvg-location@1.service"),
                               ("disable", "--now", "mvg-location@1.service")])
+
+    def test_rejects_non_residential_even_for_authorized_device(self):
+        token = self.pair("2")
+        with patch.object(picker, "load_state", return_value=self.state), patch.object(
+            picker, "command"
+        ) as command:
+            for operation, body in (("locations", {"type": "hosting"}),
+                                    ("connect", {"device": "2", "type": "hosting"})):
+                with self.assertRaises(ValueError):
+                    self.control.handle(operation, token, body)
+            self.control.change("2", "1", "connect",
+                                {"country": "FR", "city": "", "type": "hosting"})
+            self.assertIn("residential", self.control.jobs["1"]["error"])
+            command.assert_not_called()
 
     def test_shared_https_link_cookie_and_cross_origin_rejection(self):
         cert, key = self.path / "cert.pem", self.path / "key.pem"
@@ -164,6 +179,27 @@ class PickerTests(unittest.TestCase):
                     self.assertEqual([device["name"] for device in json.load(response)["devices"]], ["iPhone"])
             finally:
                 web.shutdown()
+
+    def test_loopback_proxy_preserves_https_origin_and_secure_cookie(self):
+        def transport(message):
+            return 200, self.control.handle(*json.loads(message))
+
+        with download.Server(("127.0.0.1", 0), directory=self.path) as backend, patch.object(
+            download, "picker_request", side_effect=transport
+        ):
+            threading.Thread(target=backend.serve_forever, daemon=True).start()
+            try:
+                url = f"http://127.0.0.1:{backend.server_port}/picker/api/pair"
+                payload = json.dumps({"code": self.tokens["2"]}).encode()
+                request = urllib.request.Request(url, data=payload, headers={
+                    "Host": "8.8.8.8", "Origin": "https://8.8.8.8",
+                    "Content-Type": "application/json",
+                })
+                with urllib.request.urlopen(request, timeout=3) as response:
+                    self.assertEqual(json.load(response), {})
+                    self.assertIn("Secure; HttpOnly; SameSite=Strict", response.headers["Set-Cookie"])
+            finally:
+                backend.shutdown()
 
     def test_picker_profile_routes_only_portal_address_outside_ipv4_tunnel(self):
         config = profiles.wireguard_config("vpn.example.test", 1, 2, "key", "peer", "192.0.2.42")

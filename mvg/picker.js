@@ -32,19 +32,19 @@ function choices(select, values, current, empty, display = value => value) {
 async function fill(form, target, citiesOnly = false) {
   const revision = (form.revision || 0) + 1;
   form.revision = revision;
-  const {type, country, city} = form.elements;
+  const {country, city} = form.elements;
   const submit = form.querySelector('.primary');
   submit.disabled = true;
   form.loading = true;
   try {
     if (!citiesOnly) {
-      const result = await api('locations', {type: type.value});
+      const result = await api('locations', {});
       if (form.revision !== revision) return;
       choices(country, result.values, target.country, 'Choose a country', countryName);
     }
     choices(city, [], '', 'Any city');
     if (country.value && !country.selectedOptions[0].disabled) {
-      const result = await api('locations', {type: type.value, country: country.value});
+      const result = await api('locations', {country: country.value});
       if (form.revision !== revision) return;
       choices(city, result.values, target.city, 'Any city');
     }
@@ -69,8 +69,6 @@ function makeCard(device) {
   const card = byId('card').content.firstElementChild.cloneNode(true);
   const form = card.querySelector('form');
   form.device = device;
-  form.elements.type.value = device.target?.type || 'residential';
-  form.elements.type.addEventListener('change', () => fill(form, {}));
   form.elements.country.addEventListener('change', () => fill(form, {}, true));
   form.elements.city.addEventListener('change', () => updateButtons(form));
   form.addEventListener('submit', event => {
@@ -113,7 +111,6 @@ function render(device) {
   }
   if (card.pendingSetup) {
     card.pendingSetup = false;
-    form.elements.type.value = device.target.type;
     fill(form, device.target);
   }
   card.querySelector('.current').textContent = [countryName(device.target.country),

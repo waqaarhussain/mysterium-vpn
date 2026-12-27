@@ -5,7 +5,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from .common import (APP, BYPASS, ROOT, RUN, SLOTS, TUNNEL_TABLE, WG, XFRM,
+from .common import (APP, BYPASS, IP_TYPE, ROOT, RUN, SLOTS, TUNNEL_TABLE, WG, XFRM,
                      XFRM_ID, execute, load_state, location_dir, locked,
                      namespace, output, pool, transit, veth, write_file)
 
@@ -241,7 +241,9 @@ def slot_lock(slot):
 
 def worker(slot):
     location = load_state()["locations"][str(slot)]
-    args = ["connect", "--country", location["country"], "--ip-type", location["type"],
+    if location.get("type") != IP_TYPE:
+        raise ValueError("Non-residential exits are disabled. Select a residential location.")
+    args = ["connect", "--country", location["country"], "--ip-type", IP_TYPE,
             f"--city={location['city']}"]
     stop = False
     health = RUN / f"picker-exit-{slot}" if "owner" in location else None

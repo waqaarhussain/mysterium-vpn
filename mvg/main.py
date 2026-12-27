@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -6,7 +7,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 from . import download, network, picker, profiles
-from .common import ROOT, SLOTS, execute, load_state, locked, save_state, validate_endpoint
+from .common import ROOT, SLOTS, IP_TYPE, execute, load_state, locked, save_state, validate_endpoint, write_file
 
 
 def next_id(items, choices):
@@ -75,19 +76,15 @@ def country_codes(listing):
 
 def initial_device_target(slot):
     with network.slot_lock(slot):
-        for kind in picker.TYPES:
-            available = country_codes(country_listing(slot, kind, auto_auth=True))
-            if available:
-                return {"type": kind, "country": "GB" if "GB" in available else sorted(available)[0],
-                        "city": ""}
+        available = country_codes(country_listing(slot, IP_TYPE, auto_auth=True))
+        if available:
+            return {"type": IP_TYPE, "country": "GB" if "GB" in available else sorted(available)[0],
+                    "city": ""}
     raise ValueError("Mysterium returned no available countries for this device.")
 
 
 def available_target(slot, auto_auth):
-    label = input("IP type [1 Residential, 2 Hosting]: ").strip() or "1"
-    if label not in {"1", "2"}:
-        raise ValueError("Select residential or hosting.")
-    kind = "residential" if label == "1" else "hosting"
+    kind = IP_TYPE
     with network.slot_lock(slot):
         countries = country_listing(slot, kind, auto_auth)
         print(countries.rstrip())
@@ -105,6 +102,8 @@ def available_target(slot, auto_auth):
 
 
 def start_location(slot):
+    if load_state()["locations"][str(slot)].get("type") != IP_TYPE:
+        raise ValueError("Select a residential exit before resuming this location.")
     if systemctl("is-active", "--quiet", "mvg-gateway.service", check=False).returncode:
         raise ValueError("Start mvg-gateway.service before resuming a location.")
     systemctl("enable", "--now", unit(slot))
@@ -194,12 +193,26 @@ def verify(state):
 
 
 def configure_https():
-    certificate = input("Full certificate chain path: ").strip()
-    key = input("Private key path: ").strip()
-    if not certificate or not key:
-        raise ValueError("Enter both certificate paths.")
-    with locked(ROOT / "admin.lock"):
-        download.configure(certificate, key)
+    systemctl("restart", "mvg-caddy.service")
+    print("Caddy is managing HTTPS certificates automatically.")
+    print("Picker: https://" + load_state()["endpoint"] + "/picker/")
+
+
+def residential_only(state):
+    """Stop old non-residential sessions before converting their saved target."""
+    for slot, location in state["locations"].items():
+        if location.get("type") == IP_TYPE:
+            continue
+        pause_location(slot)
+        location.update(type=IP_TYPE, city="")
+        save_state(state)
+        print(f"Location {slot} paused and changed to residential; choose a residential exit to resume.")
+    catalog = ROOT / "catalog.json"
+    with locked(ROOT / "catalog.lock"):
+        if catalog.exists():
+            cache = json.loads(catalog.read_text())
+            write_file(catalog, json.dumps({k: v for k, v in cache.items()
+                                                          if k.startswith(IP_TYPE + "/")}))
 
 
 def update_gateway():
@@ -209,7 +222,7 @@ def update_gateway():
 
 def menu():
     setup_actions = (
-        ("Configure HTTPS", configure_https),
+        ("Restart automatic Caddy HTTPS", configure_https),
         ("Set up location picker", picker.setup),
     )
     device_actions = (
@@ -290,12 +303,12 @@ def print_wireguard_qr(profile):
 def main():
     parser = argparse.ArgumentParser(description="Mysterium VPN Gateway")
     parser.add_argument("command", nargs="?", default="menu",
-                        choices=("menu", "init", "boot", "worker", "sync", "verify", "tls", "serve",
+                        choices=("menu", "init", "boot", "worker", "sync", "verify", "web-setup", "residential-only", "serve",
                                  "picker-setup", "picker-invite", "new-device", "picker-admin", "picker-server", "picker-refresh"))
     parser.add_argument("values", nargs="*")
     arguments = parser.parse_args()
     command, values = arguments.command, arguments.values
-    counts = {"init": 1, "worker": 1, "tls": 2}
+    counts = {"init": 1, "worker": 1}
     if len(values) != counts.get(command, 0):
         parser.error(f"{command} expects {counts.get(command, 0)} arguments")
     if command == "serve":
@@ -327,9 +340,12 @@ def main():
         if slot not in SLOTS:
             parser.error("Location must be 1 through 10.")
         network.worker(slot)
-    elif command == "tls":
+    elif command == "web-setup":
+        from . import web
+        web.configure(load_state()["endpoint"])
+    elif command == "residential-only":
         with locked(ROOT / "admin.lock"):
-            download.configure(*values)
+            residential_only(load_state())
     else:
         with locked(ROOT / "admin.lock"):
             if command == "init":

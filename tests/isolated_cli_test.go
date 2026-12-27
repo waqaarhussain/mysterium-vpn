@@ -72,7 +72,7 @@ func TestGatewayTenIndependentMockSessions(t *testing.T) {
 		go func(slot int) {
 			args := []string{"connect", "--country", "DE", "--ip-type", "residential"}
 			if slot%2 == 0 {
-				args = []string{"connect", "--country", "US", "--city", "New York", "--ip-type", "hosting"}
+				args = []string{"connect", "--country", "US", "--city", "New York", "--ip-type", "residential"}
 			}
 			if response, err := command(slot, args...).CombinedOutput(); err != nil {
 				results <- fmt.Errorf("slot %d: %w: %s", slot, err, response)
@@ -98,7 +98,7 @@ func TestGatewayTenIndependentMockSessions(t *testing.T) {
 		sessions[slot] = current
 	}
 	run(1, "disconnect")
-	run(1, "connect", "--country", "DE", "--city", "berlin", "--ip-type", "hosting")
+	run(1, "connect", "--country", "DE", "--city", "berlin", "--ip-type", "residential")
 	if restarted := session(1); restarted.SessionID == sessions[1].SessionID || restarted.PublicKey != sessions[1].PublicKey {
 		t.Fatal("reconnect did not create a new session with the same slot identity")
 	}

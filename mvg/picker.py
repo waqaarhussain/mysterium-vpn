@@ -16,9 +16,8 @@ from concurrent.futures import ThreadPoolExecutor
 from getpass import getpass
 
 from . import network
-from .common import ROOT, RUN, SLOTS, execute, load_state, locked, save_state, write_file
+from .common import ROOT, RUN, SLOTS, IP_TYPE, execute, load_state, locked, save_state, write_file
 
-TYPES = ("residential", "hosting")
 SOCKET = RUN / "picker.sock"
 SESSION_AGE = 90 * 86400
 TOKEN = re.compile(r"[A-Za-z0-9_-]{32}")
@@ -46,12 +45,12 @@ def command(*args, check=True):
 
 def setup():
     state = load_state()
-    if not (ROOT / "tls" / "https.pem").exists():
-        raise ValueError("Configure trusted HTTPS with sudo mvg tls FULLCHAIN KEY first.")
+    if command("is-active", "--quiet", "mvg-caddy.service", check=False).returncode:
+        raise ValueError("Caddy HTTPS is not running. Check sudo systemctl status mvg-caddy.")
     if not (ROOT / "picker.json").exists():
         addresses = {item[4][0] for item in socket.getaddrinfo(state["endpoint"], None, socket.AF_INET)}
         if len(addresses) != 1:
-            raise ValueError("The picker requires one stable public IPv4 address on its HTTPS hostname.")
+            raise ValueError("The picker requires one stable public IPv4 address.")
         address = addresses.pop()
         if not ipaddress.IPv4Address(address).is_global:
             raise ValueError("The picker requires a public IPv4 address.")
@@ -78,7 +77,7 @@ def print_invite(owner, state):
                              if value["expires"] > now and value["owner"] != owner}
         config["invites"][digest(code)] = dict(owner=owner, expires=now + 900)
         save(config)
-    url = f"https://{state['endpoint']}:8443/picker/"
+    url = f"https://{state['endpoint']}/picker/"
     if owner == "admin":
         print(f"Admin picker: {url}")
         print(f"One-time admin pairing code (15 minutes): {code}")
@@ -87,8 +86,8 @@ def print_invite(owner, state):
 
 
 def catalog(kind, country="", fresh=False):
-    if kind not in TYPES or not isinstance(country, str) or (country and not re.fullmatch(r"[A-Z]{2}", country)):
-        raise ValueError("Choose a supported country and IP type.")
+    if kind != IP_TYPE or not isinstance(country, str) or (country and not re.fullmatch(r"[A-Z]{2}", country)):
+        raise ValueError("Choose an available residential country.")
     with locked(ROOT / "catalog.lock"):
         path = ROOT / "catalog.json"
         cache = json.loads(path.read_text()) if path.exists() else {}
@@ -113,14 +112,14 @@ def catalog(kind, country="", fresh=False):
 
 def refresh():
     state = load_state()
-    targets = [(kind, "") for kind in TYPES]
-    targets.extend({(location["type"], location["country"])
+    targets = [(IP_TYPE, "")]
+    targets.extend({(IP_TYPE, location["country"])
                     for location in state["locations"].values()})
     path = ROOT / "catalog.json"
     if path.exists():
         cutoff = time.time() - 7200
         targets.extend(tuple(key.split("/")) for key, record in json.loads(path.read_text()).items()
-                       if key.split("/")[1] and record["updated"] > cutoff)
+                       if key.startswith(IP_TYPE + "/") and key.split("/")[1] and record["updated"] > cutoff)
     for kind, country in dict.fromkeys(targets):
         try:
             catalog(kind, country, fresh=True)
@@ -202,11 +201,13 @@ class Control:
         if not authorized:
             raise PermissionError("Unlock Admin or pair a device first.")
         if operation == "locations":
-            return catalog(body.get("type"), body.get("country", ""))
+            return catalog(body.get("type", IP_TYPE), body.get("country", ""))
         if operation in ("connect", "disconnect"):
             device = body.get("device")
             if not isinstance(device, str) or device not in authorized:
                 raise PermissionError("This browser cannot control that device.")
+            if operation == "connect" and body.get("type", IP_TYPE) != IP_TYPE:
+                raise ValueError("Only residential exits are supported.")
             slot = authorized[device]
             with self.guard:
                 if self.jobs.get(slot, {}).get("busy"):
@@ -237,7 +238,10 @@ class Control:
         message = ""
         try:
             if operation == "connect":
-                kind, country, city = (body.get(key) for key in ("type", "country", "city"))
+                kind = body.get("type", IP_TYPE)
+                if kind != IP_TYPE:
+                    raise ValueError("Only residential exits are supported.")
+                country, city = (body.get(key) for key in ("country", "city"))
                 if (not isinstance(country, str) or not re.fullmatch(r"[A-Z]{2}", country)
                         or not isinstance(city, str) or len(city) > 200):
                     raise ValueError("Choose a country and city from the current list.")
