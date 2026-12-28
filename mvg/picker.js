@@ -6,6 +6,7 @@ const countryName = country => names.of(country) || country;
 const countryCollator = new Intl.Collator('en-GB', {sensitivity: 'base'});
 let polling = false;
 let adminOpen = false;
+let adminPaired = false;
 
 async function api(operation, payload = {}) {
   const response = await fetch('/picker/api/' + operation, {
@@ -18,6 +19,13 @@ async function api(operation, payload = {}) {
 
 function show(id) {
   for (const page of ['pair', 'unlock', 'dashboard']) byId(page).hidden = id !== page;
+}
+
+function showAdmin() {
+  byId('admin-pair-form').hidden = adminPaired;
+  byId('admin-form').hidden = !adminPaired;
+  byId('admin-button').textContent = 'Back';
+  show('unlock');
 }
 
 function choices(select, values, current) {
@@ -120,10 +128,15 @@ function render(device) {
 }
 
 async function update() {
-  if (polling) return;
+  if (polling || adminOpen) return;
   polling = true;
   try {
     const data = await api('devices');
+    adminPaired = Boolean(data.admin_paired);
+    if (!adminOpen) {
+      byId('admin-button').hidden = Boolean(data.admin);
+      byId('admin-button').textContent = 'Admin';
+    }
     for (const [id, card] of cards) {
       if (!data.devices.some(device => device.id === id)) {
         card.remove();
@@ -141,8 +154,14 @@ async function update() {
     if (!adminOpen) byId('notice').textContent = '';
     return true;
   } catch (error) {
-    if (error.status === 403 && !adminOpen) show('pair');
-    else byId('notice').textContent = error.message;
+    if (error.status === 403) {
+      adminPaired = false;
+      if (!adminOpen) {
+        byId('admin-button').hidden = false;
+        byId('admin-button').textContent = 'Admin';
+        show('pair');
+      }
+    } else if (!adminOpen) byId('notice').textContent = error.message;
   } finally {
     polling = false;
   }
@@ -150,9 +169,30 @@ async function update() {
 
 byId('admin-button').addEventListener('click', () => {
   adminOpen = !adminOpen;
-  show(adminOpen ? 'unlock' : 'dashboard');
   byId('notice').textContent = '';
-  if (!adminOpen) update();
+  if (adminOpen) showAdmin();
+  else {
+    byId('admin-button').textContent = 'Admin';
+    update();
+  }
+});
+
+byId('admin-pair-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const submit = form.querySelector('button');
+  submit.disabled = true;
+  try {
+    await api('pair', {...Object.fromEntries(new FormData(form)), admin_only: true});
+    form.reset();
+    adminPaired = true;
+    showAdmin();
+    byId('notice').textContent = 'Browser paired. Enter your admin PIN.';
+  } catch (error) {
+    byId('notice').textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
 });
 
 for (const [formId, operation] of [['pair-form', 'pair'], ['admin-form', 'admin']]) {
@@ -165,6 +205,10 @@ for (const [formId, operation] of [['pair-form', 'pair'], ['admin-form', 'admin'
       adminOpen = false;
       await update();
     } catch (error) {
+      if (operation === 'admin' && error.status === 403 && /pair/i.test(error.message)) {
+        adminPaired = false;
+        showAdmin();
+      }
       byId('notice').textContent = error.message;
     }
   });

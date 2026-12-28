@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b1020">
   <title>VPN Location</title>
   <link rel="stylesheet" href="/picker/style.css">
-  <script src="/picker/app-country-v3.js" defer></script>
+  <script src="/picker/app-pairing-v4.js" defer></script>
 </head>
 <body>
   <main class="shell">
@@ -16,7 +16,7 @@
     </header>
     <section id="pair" class="panel" hidden>
       <h1>Pair this browser</h1>
-      <p>Enter the one-time code for your device.</p>
+      <p>Enter the one-time pairing code generated on the VPS.</p>
       <form id="pair-form">
         <label for="code">Pairing code</label>
         <input id="code" name="code" required maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false">
@@ -25,7 +25,13 @@
     </section>
     <section id="unlock" class="panel" hidden>
       <h1>Admin access</h1>
-      <form id="admin-form">
+      <form id="admin-pair-form" hidden>
+        <p>First generate a code on the VPS with <code>sudo mvg picker-admin</code>, then enter it here.</p>
+        <label for="admin-code">Admin pairing code</label>
+        <input id="admin-code" name="code" required maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button class="primary" type="submit">Pair admin browser</button>
+      </form>
+      <form id="admin-form" hidden>
         <label for="pin">Admin PIN or password</label>
         <input id="pin" name="pin" type="password" required maxlength="128" autocomplete="current-password">
         <button class="primary" type="submit">Unlock Admin</button>

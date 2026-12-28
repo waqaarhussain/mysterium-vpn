@@ -66,7 +66,8 @@ class Handler(BaseHTTPRequestHandler):
                   "/picker/style.css": ("picker.css", "text/css"),
                   "/picker/app.js": ("picker.js", "text/javascript"),
                   "/picker/app-country-v2.js": ("picker.js", "text/javascript"),
-                  "/picker/app-country-v3.js": ("picker.js", "text/javascript")}
+                  "/picker/app-country-v3.js": ("picker.js", "text/javascript"),
+                  "/picker/app-pairing-v4.js": ("picker.js", "text/javascript")}
         if self.path == "/picker":
             self.send_response(303)
             self.send_header("Location", "/picker/")

@@ -278,10 +278,19 @@ def new_device(state):
     number = next((number for number, name in state["clients"].items()
                    if name.casefold() == device_name.casefold()), None)
     number = number or next_id(state["clients"], range(2, 255))
-    provision_device(state, number, device_name)
+    try:
+        current_admin = picker.device_admin_enabled(number)
+    except FileNotFoundError as error:
+        raise ValueError("Enable the location picker first with sudo mvg picker-setup.") from error
+    print("An admin device's newly paired browsers can control every device without a PIN.")
+    answer = input(f"Is this an admin device? [{'Y/n' if current_admin else 'y/N'}]: ").strip().lower()
+    if answer not in ("", "y", "yes", "n", "no"):
+        raise ValueError("Answer yes or no.")
+    trusted_admin = answer in ("y", "yes") if answer else current_admin
+    provision_device(state, number, device_name, trusted_admin=trusted_admin)
 
 
-def provision_device(state, number, name):
+def provision_device(state, number, name, trusted_admin=None):
     try:
         address = picker.settings()["address"]
     except FileNotFoundError as error:
@@ -299,6 +308,8 @@ def provision_device(state, number, name):
     print(f"WireGuard profile for {state['clients'][number]}: {profile}", flush=True)
     print_wireguard_qr(profile)
     print("Open your device link, choose a location, then turn on its WireGuard tunnel.")
+    if trusted_admin is not None:
+        picker.set_device_admin(number, trusted_admin)
     picker.print_invite(number, state)
 
 
@@ -312,7 +323,7 @@ def main():
     parser = argparse.ArgumentParser(description="Mysterium VPN Gateway")
     parser.add_argument("command", nargs="?", default="menu",
                         choices=("menu", "init", "boot", "worker", "sync", "verify", "web-setup", "residential-only", "serve",
-                                 "picker-setup", "picker-invite", "new-device", "picker-admin", "picker-server", "picker-refresh"))
+                                 "picker-setup", "picker-invite", "new-device", "picker-admin", "picker-revoke", "picker-server", "picker-refresh"))
     parser.add_argument("values", nargs="*")
     arguments = parser.parse_args()
     command, values = arguments.command, arguments.values
@@ -333,6 +344,13 @@ def main():
         picker.setup()
     elif command == "picker-admin":
         picker.print_invite("admin", load_state())
+    elif command == "picker-revoke":
+        state = load_state()
+        options = {"admin": "PIN-protected admin browsers", **state["clients"]}
+        owner = choose(options, "Pairing identity")
+        if input(f"Revoke all browser pairings and unused links for {options[owner]}? [y/N] ").strip().lower() == "y":
+            picker.revoke(owner)
+            print("Browser access revoked. VPN profiles and connections are unchanged.")
     elif command in ("new-device", "picker-invite"):
         with locked(ROOT / "admin.lock"):
             state = load_state()
