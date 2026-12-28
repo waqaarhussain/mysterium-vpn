@@ -2,6 +2,8 @@ const byId = id => document.getElementById(id);
 const cards = new Map();
 const names = new Intl.DisplayNames([navigator.language], {type: 'region'});
 const countryName = country => names.of(country) || country;
+const countryCollator = new Intl.Collator(navigator.language, {sensitivity: 'base'});
+const alphabeticCountries = values => [...values].sort((a, b) => countryCollator.compare(countryName(a), countryName(b)));
 let polling = false;
 let adminOpen = false;
 
@@ -40,7 +42,7 @@ async function fill(form, target, citiesOnly = false) {
     if (!citiesOnly) {
       const result = await api('locations', {});
       if (form.revision !== revision) return;
-      choices(country, result.values, target.country, 'Choose a country', countryName);
+      choices(country, alphabeticCountries(result.values), target.country, 'Choose a country', countryName);
     }
     choices(city, [], '', 'Any city');
     if (country.value && !country.selectedOptions[0].disabled) {
