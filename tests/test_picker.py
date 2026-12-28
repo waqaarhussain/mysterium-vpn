@@ -298,14 +298,27 @@ class PickerTests(unittest.TestCase):
                     self.assertNotIn(b"Mysterium Gateway", html)
                     self.assertNotIn(b"Residential IP only", html)
                     self.assertNotIn(b"VPN location", html)
-                    self.assertIn(b"/picker/app-pairing-v4.js", html)
+                    self.assertIn(b"/picker/app-compact-v5.js", html)
+                    self.assertIn(b"/picker/style-compact-v1.css", html)
+                    self.assertNotIn(b"Manage devices", html)
+                    self.assertIn(b'<h2 class="device-name">', html)
+                    self.assertIn(b'class="device-meta"', html)
+                    self.assertIn(b'<form class="device-controls">', html)
+                    self.assertIn(b'aria-label="Country"', html)
                     self.assertNotIn(b'name="city"', html)
                     self.assertIn(b'id="admin-pair-form"', html)
                     self.assertIn(b"sudo mvg picker-admin", html)
                     self.assertIn("frame-ancestors 'none'", page.headers["Content-Security-Policy"])
 
-                with urllib.request.urlopen(origin + "/picker/app-pairing-v4.js", context=trusted) as asset:
+                with urllib.request.urlopen(origin + "/picker/app-compact-v5.js", context=trusted) as asset:
                     self.assertIn(b"countryCollator.compare", asset.read())
+                    self.assertEqual(asset.headers["Cache-Control"], "no-store")
+
+                with urllib.request.urlopen(origin + "/picker/style-compact-v1.css", context=trusted) as asset:
+                    css = asset.read()
+                    self.assertIn(b"flex: 0 0 109px; width: 109px", css)
+                    self.assertIn(b"repeat(2, minmax(88px, 1fr))", css)
+                    self.assertIn(b"min-height: 44px", css)
                     self.assertEqual(asset.headers["Cache-Control"], "no-store")
 
                 def post(operation, body, sender=origin, cookie=""):

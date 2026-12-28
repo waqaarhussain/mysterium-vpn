@@ -64,10 +64,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         assets = {"/picker/": ("picker.html", "text/html"),
                   "/picker/style.css": ("picker.css", "text/css"),
+                  "/picker/style-compact-v1.css": ("picker.css", "text/css"),
                   "/picker/app.js": ("picker.js", "text/javascript"),
                   "/picker/app-country-v2.js": ("picker.js", "text/javascript"),
                   "/picker/app-country-v3.js": ("picker.js", "text/javascript"),
-                  "/picker/app-pairing-v4.js": ("picker.js", "text/javascript")}
+                  "/picker/app-pairing-v4.js": ("picker.js", "text/javascript"),
+                  "/picker/app-compact-v5.js": ("picker.js", "text/javascript")}
         if self.path == "/picker":
             self.send_response(303)
             self.send_header("Location", "/picker/")

@@ -1,5 +1,8 @@
 const byId = id => document.getElementById(id);
 const cards = new Map();
+const nameObserver = typeof ResizeObserver === 'function'
+  ? new ResizeObserver(entries => { for (const entry of entries) fitDeviceName(entry.target); })
+  : null;
 // Display and sort the same English names everywhere, regardless of device locale.
 const names = new Intl.DisplayNames(['en-GB'], {type: 'region'});
 const countryName = country => names.of(country) || country;
@@ -71,6 +74,17 @@ function updateButtons(form) {
   form.querySelector('.disconnect').disabled = form.device.busy || !form.device.active;
 }
 
+// Give the device name the full card width, shrinking unusually long names
+// only as far as readable. Extremely long names can scroll on a single line.
+function fitDeviceName(heading) {
+  if (!heading.clientWidth) return;
+  heading.style.removeProperty('font-size');
+  if (heading.scrollWidth <= heading.clientWidth) return;
+  const size = parseFloat(getComputedStyle(heading).fontSize);
+  const fitted = Math.max(11, Math.floor(10 * size * heading.clientWidth / heading.scrollWidth) / 10);
+  heading.style.fontSize = fitted + 'px';
+}
+
 function makeCard(device) {
   const card = byId('card').content.firstElementChild.cloneNode(true);
   const form = card.querySelector('form');
@@ -82,6 +96,7 @@ function makeCard(device) {
   });
   form.querySelector('.disconnect').addEventListener('click', () => change(form, 'disconnect'));
   byId('devices').append(card);
+  if (nameObserver) nameObserver.observe(card.querySelector('h2'));
   cards.set(device.id, card);
   if (!device.needs_setup) fill(form, device.target);
   return card;
@@ -106,10 +121,16 @@ function render(device) {
   const card = cards.get(device.id) || makeCard(device);
   const form = card.querySelector('form');
   form.device = device;
-  card.querySelector('h2').textContent = device.name;
+  const heading = card.querySelector('h2');
+  if (heading.textContent !== device.name) {
+    heading.textContent = device.name;
+    heading.title = device.name;
+    fitDeviceName(heading);
+  }
   form.hidden = Boolean(device.needs_setup);
   if (device.needs_setup) {
     card.querySelector('.badge').textContent = 'Setup needed';
+    card.querySelector('.badge').dataset.state = 'setup';
     card.querySelector('.current').textContent = 'This device needs a picker profile.';
     card.pendingSetup = true;
     return;
@@ -118,7 +139,11 @@ function render(device) {
     card.pendingSetup = false;
     fill(form, device.target);
   }
-  card.querySelector('.current').textContent = [countryName(device.target.country), device.exit].filter(Boolean).join(' · ');
+  const current = card.querySelector('.current');
+  current.textContent = device.live
+    ? [countryName(device.target.country), device.exit].filter(Boolean).join(' · ')
+    : device.active || device.busy ? countryName(device.target.country) : 'No active VPN exit';
+  current.title = current.textContent;
   const badge = card.querySelector('.badge');
   const state = device.busy ? 'Switching' : device.live ? 'Connected' : device.active ? 'Connecting' : 'Disconnected';
   badge.textContent = state;
@@ -139,16 +164,16 @@ async function update() {
     }
     for (const [id, card] of cards) {
       if (!data.devices.some(device => device.id === id)) {
+        if (nameObserver) nameObserver.unobserve(card.querySelector('h2'));
         card.remove();
         cards.delete(id);
       }
     }
-    const summary = data.admin
+    const summary = data.admin || data.devices.length
       ? data.devices.length + (data.devices.length === 1 ? ' device' : ' devices')
-      : data.devices.length ? '' : 'Use Admin to manage devices from this browser.';
-    byId('admin-heading').hidden = !data.admin;
+      : 'Use Admin to manage devices from this browser.';
     byId('summary').textContent = summary;
-    byId('dashboard-header').hidden = !data.admin && !summary;
+    byId('dashboard-header').hidden = false;
     if (!adminOpen) show('dashboard');
     for (const device of data.devices) render(device);
     if (!adminOpen) byId('notice').textContent = '';

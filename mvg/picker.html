@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0b1020">
   <title>VPN Location</title>
-  <link rel="stylesheet" href="/picker/style.css">
-  <script src="/picker/app-pairing-v4.js" defer></script>
+  <link rel="stylesheet" href="/picker/style-compact-v1.css">
+  <script src="/picker/app-compact-v5.js" defer></script>
 </head>
 <body>
   <main class="shell">
@@ -39,7 +39,6 @@
     </section>
     <section id="dashboard" hidden>
       <header id="dashboard-header" class="section-header" hidden>
-        <h2 id="admin-heading" hidden>Manage devices</h2>
         <p id="summary"></p>
       </header>
       <div id="devices" class="devices"></div>
@@ -49,15 +48,16 @@
   <template id="card">
     <article class="panel device">
       <header class="device-header">
-        <div><h2></h2><p class="current"></p></div>
-        <span class="badge"></span>
-      </header>
-      <form>
-        <label>Country<select name="country" required></select></label>
-        <div class="actions">
-          <button type="submit" class="primary">Connect</button>
-          <button type="button" class="disconnect">Disconnect</button>
+        <h2 class="device-name"></h2>
+        <div class="device-meta">
+          <p class="current"></p>
+          <span class="badge"></span>
         </div>
+      </header>
+      <form class="device-controls">
+        <select name="country" aria-label="Country" required></select>
+        <button type="submit" class="primary">Connect</button>
+        <button type="button" class="disconnect">Disconnect</button>
       </form>
       <p class="error" role="status"></p>
     </article>
