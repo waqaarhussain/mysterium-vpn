@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0b1020">
-  <title>Mysterium Gateway</title>
+  <title>VPN Location</title>
   <link rel="stylesheet" href="/picker/style.css">
-  <script src="/picker/app-country-v2.js" defer></script>
+  <script src="/picker/app-country-v3.js" defer></script>
 </head>
 <body>
   <main class="shell">
     <header class="header">
-      <div class="brand"><span class="mark" aria-hidden="true">M</span><span>Mysterium Gateway</span></div>
+      <h1 class="brand">VPN Location</h1>
       <button type="button" id="admin-button" class="secondary">Admin</button>
     </header>
     <section id="pair" class="panel" hidden>
@@ -32,8 +32,8 @@
       </form>
     </section>
     <section id="dashboard" hidden>
-      <header class="section-header">
-        <h1 id="heading">VPN location</h1>
+      <header id="dashboard-header" class="section-header" hidden>
+        <h2 id="admin-heading" hidden>Manage devices</h2>
         <p id="summary"></p>
       </header>
       <div id="devices" class="devices"></div>
@@ -47,7 +47,6 @@
         <span class="badge"></span>
       </header>
       <form>
-        <p>Residential IP only</p>
         <label>Country<select name="country" required></select></label>
         <div class="actions">
           <button type="submit" class="primary">Connect</button>

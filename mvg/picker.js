@@ -130,10 +130,12 @@ async function update() {
         cards.delete(id);
       }
     }
-    byId('heading').textContent = data.admin ? 'Manage devices' : 'VPN location';
-    byId('summary').textContent = data.admin
+    const summary = data.admin
       ? data.devices.length + (data.devices.length === 1 ? ' device' : ' devices')
       : data.devices.length ? '' : 'Use Admin to manage devices from this browser.';
+    byId('admin-heading').hidden = !data.admin;
+    byId('summary').textContent = summary;
+    byId('dashboard-header').hidden = !data.admin && !summary;
     if (!adminOpen) show('dashboard');
     for (const device of data.devices) render(device);
     if (!adminOpen) byId('notice').textContent = '';

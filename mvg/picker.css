@@ -13,8 +13,7 @@
 body { margin: 0; min-width: 280px; background: radial-gradient(ellipse at 50% 0, #1b2850, #0b1020 460px); min-height: 100dvh; }
 .shell { max-width: 66rem; margin: auto; padding: 0 max(18px, env(safe-area-inset-right)) max(28px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left)); }
 .header { min-height: 80px; padding-top: env(safe-area-inset-top); display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); margin-bottom: 30px; }
-.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; }
-.mark { background: #a7baff; color: #101831; border-radius: 11px; display: grid; place-items: center; width: 35px; height: 35px; }
+.brand { font-size: clamp(1.35rem, 5vw, 2.25rem); font-weight: 700; }
 h1, h2, p { margin: 0; }
 h1 { font-size: clamp(1.65rem, 5vw, 2.25rem); letter-spacing: -.035em; }
 h2 { font-size: 1.16rem; overflow-wrap: anywhere; }
@@ -44,4 +43,4 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .notice, .error { overflow-wrap: anywhere; }
 .notice { margin-top: 17px; }
 .error:not(:empty) { color: #ffc4ca; margin-top: 13px; }
-@media (max-width: 340px) { .actions { grid-template-columns: 1fr; } .brand { font-size: .9rem; } }
+@media (max-width: 340px) { .actions { grid-template-columns: 1fr; } }

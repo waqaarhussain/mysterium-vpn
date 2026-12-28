@@ -176,12 +176,16 @@ class PickerTests(unittest.TestCase):
             try:
                 with urllib.request.urlopen(origin + "/picker/", context=trusted) as page:
                     html = page.read()
-                    self.assertIn(b"Mysterium Gateway", html)
-                    self.assertIn(b"/picker/app-country-v2.js", html)
+                    self.assertIn(b"<title>VPN Location</title>", html)
+                    self.assertIn(b'<h1 class="brand">VPN Location</h1>', html)
+                    self.assertNotIn(b"Mysterium Gateway", html)
+                    self.assertNotIn(b"Residential IP only", html)
+                    self.assertNotIn(b"VPN location", html)
+                    self.assertIn(b"/picker/app-country-v3.js", html)
                     self.assertNotIn(b'name="city"', html)
                     self.assertIn("frame-ancestors 'none'", page.headers["Content-Security-Policy"])
 
-                with urllib.request.urlopen(origin + "/picker/app-country-v2.js", context=trusted) as asset:
+                with urllib.request.urlopen(origin + "/picker/app-country-v3.js", context=trusted) as asset:
                     self.assertIn(b"countryCollator.compare", asset.read())
                     self.assertEqual(asset.headers["Cache-Control"], "no-store")
 
