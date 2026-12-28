@@ -189,7 +189,7 @@ def ike_pair(state, slot, number):
         }}
         remote {{
             auth = pubkey
-            certs = {pair_dir(slot, number) / "device.pem"}
+            certs = {item}-device.pem
             id = {item}.mvg.invalid
         }}
         children {{
@@ -222,12 +222,17 @@ def sync_profiles(state):
             number = int(number)
             generate_pair(state, slot, number, f'{name} | {location["name"]}', server_public)
             directory = pair_dir(slot, number)
+            item = pair_id(slot, number)
+            # swanctl's confinement permits its own credential directory, not
+            # the private gateway state directory. Export only the public
+            # certificate, preserving the per-device authentication binding.
+            write_file(SWAN / "x509" / f"{item}-device.pem",
+                       (directory / "device.pem").read_bytes(), mode=0o644)
             public = (directory / "wireguard.pub").read_text().strip()
             ipv4 = client_ip(slot, number)
             ipv6 = client_ip(slot, number, ipv6=True)
             peers.append(f"[Peer]\nPublicKey = {public}\nAllowedIPs = {ipv4}/32, {ipv6}/128\n")
             connections.append(ike_pair(state, slot, number))
-            item = pair_id(slot, number)
             pools.extend([f"    {item}-v4 {{\n        addrs = {client_ip(slot, number, 'ike')}/32\n    }}\n",
                           f"    {item}-v6 {{\n        addrs = {client_ip(slot, number, 'ike', True)}/128\n    }}\n"])
     write_file(ROOT / "wireguard.conf", "\n".join(peers))

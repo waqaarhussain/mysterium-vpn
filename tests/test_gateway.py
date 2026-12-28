@@ -89,6 +89,39 @@ AllowedIPs = 0.0.0.0/0
             main.next_id({str(slot): {} for slot in common.SLOTS}, common.SLOTS)
 
 
+class CertificateExportTests(unittest.TestCase):
+    def test_existing_device_cert_reexported_under_swanctl_x509(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            swan = root / "swanctl"
+            config = swan / "conf.d" / "mvg.conf"
+            state = {"endpoint": "vpn.example.test", "locations": {"1": {"name": "UK"}},
+                     "clients": {"2": "Phone"}}
+            device = root / "profiles" / "1" / "2"
+            device.mkdir(parents=True)
+            for name, value in (("wireguard.conf", b"private-device-config"),
+                                ("wireguard.pub", b"peer-public-key"),
+                                ("device.pem", b"test-public-certificate"),
+                                ("apple.mobileconfig", b"private-apple-profile")):
+                (device / name).write_bytes(value)
+            (root / "server.wg").write_text("private-server-key")
+            with patch.multiple(profiles, ROOT=root, SWAN=swan, IKE_CONFIG=config), \
+                patch.object(profiles, "init_keys"), patch.object(profiles, "output", return_value="server-pub"), \
+                patch.object(profiles, "execute") as run:
+                profiles.sync_profiles(state)
+                exported = swan / "x509" / "mvg-1-2-device.pem"
+                self.assertEqual(exported.read_bytes(), (device / "device.pem").read_bytes())
+                self.assertIn("certs = mvg-1-2-device.pem", config.read_text())
+                self.assertNotIn(str(device), config.read_text())
+                exported.unlink()
+                profiles.sync_profiles(state)
+                self.assertEqual(exported.read_bytes(), (device / "device.pem").read_bytes())
+                self.assertEqual((device / "wireguard.conf").read_bytes(), b"private-device-config")
+                self.assertEqual((device / "apple.mobileconfig").read_bytes(), b"private-apple-profile")
+                self.assertEqual(list((swan / "x509").iterdir()), [exported])
+                self.assertEqual(run.call_args.args, ("swanctl", "--load-all", "--noprompt"))
+
+
 @unittest.skipUnless(shutil.which("wg") and shutil.which("openssl"), "wg and openssl are required")
 class ProfileTests(unittest.TestCase):
     def test_backfill_in_both_directions_and_reuse_keys(self):
