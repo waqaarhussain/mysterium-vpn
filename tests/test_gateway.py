@@ -1,5 +1,6 @@
 import importlib.machinery
 import importlib.util
+import ipaddress
 import json
 import os
 import plistlib
@@ -80,8 +81,45 @@ AllowedIPs = 0.0.0.0/0
         self.assertIn("Table = 281", filtered)
         self.assertNotIn("DNS =", filtered)
         self.assertNotIn("PostUp", filtered)
-        with self.assertRaisesRegex(ValueError, "covering all IPv4"):
+        with self.assertRaisesRegex(ValueError, "covering nearly all IPv4"):
             adapter.normalize(wg.replace("0.0.0.0/0", "192.0.2.0/24"))
+
+    def test_adapter_preserves_sparse_vendor_route_exclusions_and_rejects_split_tunnels(self):
+        adapter = adapter_module()
+        # The real service excluded six individual addresses. Use documentation
+        # addresses for a matching nearly-full-tunnel regression fixture.
+        omitted = ["0.0.0.0", "192.0.2.1", "192.0.2.50", "198.51.100.8",
+                   "198.51.100.100", "203.0.113.20"]
+        allowed = [ipaddress.ip_network("0.0.0.0/0")]
+        for address in omitted:
+            target = ipaddress.ip_network(address)
+            allowed = [part for route in allowed for part in
+                       (list(route.address_exclude(target)) if target.subnet_of(route) else [route])]
+        routes = ", ".join(map(str, allowed)) + ", ::/1, 8000::/1"
+        config = ("[Interface]\nPrivateKey = secret\nAddress = 10.0.0.2/24\n"
+                  "[Peer]\nPublicKey = peer\nEndpoint = 192.0.2.200:51820\nAllowedIPs = " + routes)
+        normalized, exclusions = adapter.normalize_with_exclusions(config)
+        self.assertEqual({str(route.network_address) for route in exclusions}, set(omitted))
+        self.assertTrue(all(route.prefixlen == 32 for route in exclusions))
+        self.assertIn("AllowedIPs = " + routes, normalized)
+        self.assertIn("Table = 281", normalized)
+        self.assertEqual(sum(route.num_addresses for route in allowed), (1 << 32) - 6)
+        with patch.object(adapter.subprocess, "run") as run:
+            adapter.prepare_exclusion_routes(exclusions)
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertEqual(commands[0], ("ip", "-4", "route", "replace", "unreachable",
+                                            "default", "metric", "32767", "table", "281"))
+            self.assertEqual(commands[1], ("ip", "-4", "route", "flush", "table", "281", "proto", "201"))
+            self.assertEqual(set(commands[2:]), {
+                ("ip", "-4", "route", "replace", "unreachable", str(route), "proto",
+                 "201", "metric", "32766", "table", "281") for route in exclusions})
+            self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
+        with patch.object(adapter.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "ip")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                adapter.prepare_exclusion_routes(exclusions)
+        for incomplete in ("0.0.0.0/1", "192.0.2.0/24", "::/0", "0.0.0.0/1, 0.0.0.0/1"):
+            with self.assertRaisesRegex(ValueError, "nearly all IPv4"):
+                adapter.normalize(config.replace(routes, incomplete))
 
     def test_capacity(self):
         self.assertEqual(main.next_id({"1": {}, "2": {}}, common.SLOTS), "3")

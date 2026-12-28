@@ -9,11 +9,17 @@ import tempfile
 from pathlib import Path
 
 TABLE = "281"
+# The official service may exclude individual control-plane addresses from
+# its nearly full-tunnel IPv4 peer. Preserve the exact advertised routes.
+MAX_IPV4_EXCLUSIONS = 256
+EXCLUSION_PROTO = "201"
+EXCLUSION_METRIC = "32766"
+FALLBACK_METRIC = "32767"
 ADMIN_KEYS = {"privatekey", "address", "mtu"}
 PEER_KEYS = {"publickey", "presharedkey", "endpoint", "allowedips", "persistentkeepalive"}
 
 
-def normalize(text):
+def normalize_with_exclusions(text):
     lines = []
     addresses = []
     keys = set()
@@ -40,11 +46,41 @@ def normalize(text):
         if key == "allowedips":
             addresses.extend(ipaddress.ip_network(cidr.strip()) for cidr in value.split(","))
         keys.add(key)
-    ipv4 = ipaddress.collapse_addresses(cidr for cidr in addresses if cidr.version == 4)
+    ipv4 = list(ipaddress.collapse_addresses(cidr for cidr in addresses if cidr.version == 4))
+    omitted = (1 << 32) - sum(network.num_addresses for network in ipv4)
     if (sections != ["[interface]", "[peer]"] or "address" not in keys
-            or list(ipv4) != [ipaddress.ip_network("0.0.0.0/0")]):
-        raise ValueError("Expected one upstream WireGuard peer covering all IPv4 traffic")
-    return "\n".join(lines) + "\n"
+            or omitted > MAX_IPV4_EXCLUSIONS):
+        raise ValueError("Expected one upstream WireGuard peer covering nearly all IPv4 traffic")
+    exclusions = []
+    cursor = 0
+    for network in sorted(ipv4):
+        start = int(network.network_address)
+        if cursor < start:
+            exclusions.extend(ipaddress.summarize_address_range(
+                ipaddress.IPv4Address(cursor), ipaddress.IPv4Address(start - 1)))
+        cursor = int(network.broadcast_address) + 1
+    if cursor < (1 << 32):
+        exclusions.extend(ipaddress.summarize_address_range(
+            ipaddress.IPv4Address(cursor), ipaddress.IPv4Address((1 << 32) - 1)))
+    # Never widen AllowedIPs. Keep the provider config's exact advertised routes.
+    return "\n".join(lines) + "\n", exclusions
+
+
+def normalize(text):
+    return normalize_with_exclusions(text)[0]
+
+
+def prepare_exclusion_routes(exclusions):
+    # This function is only called after the isolated-namespace check below.
+    # Reassert the terminal unreachable default before touching old exclusions.
+    # Nothing in the ordinary uplink's main routing table is modified.
+    prefix = ("ip", "-4", "route")
+    subprocess.run((*prefix, "replace", "unreachable", "default", "metric",
+                    FALLBACK_METRIC, "table", TABLE), check=True)
+    subprocess.run((*prefix, "flush", "table", TABLE, "proto", EXCLUSION_PROTO), check=True)
+    for exclusion in exclusions:
+        subprocess.run((*prefix, "replace", "unreachable", str(exclusion), "proto",
+                        EXCLUSION_PROTO, "metric", EXCLUSION_METRIC, "table", TABLE), check=True)
 
 
 def main():
@@ -60,8 +96,15 @@ def main():
     selector = ("pref", "102", "oif", interface, "lookup", TABLE)
     with tempfile.TemporaryDirectory(prefix="mvg-wg-") as temporary:
         path = Path(temporary) / config.name
-        path.write_text(normalize(config.read_text()))
+        normalized, exclusions = normalize_with_exclusions(config.read_text())
+        path.write_text(normalized)
         path.chmod(0o600)
+        if action == "up":
+            # Fail before bringing the wireguard interface up if any guard cannot
+            # be installed. Explicit exclusions remain unreachable on teardown
+            # until the next connection refreshes the set under the
+            # always-present default and namespace firewall.
+            prepare_exclusion_routes(exclusions)
         if action == "down":
             subprocess.run((*rule, "del", *selector), stderr=subprocess.DEVNULL, check=False)
         status = subprocess.run(("/usr/bin/wg-quick", action, str(path)), check=False).returncode
@@ -77,6 +120,6 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(str(error), file=sys.stderr)
         sys.exit(1)
