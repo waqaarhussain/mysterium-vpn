@@ -234,7 +234,7 @@ def menu():
         ("Set up location picker", picker.setup),
     )
     device_actions = (
-        ("New device or fresh pairing link", new_device),
+        ("New WireGuard device or fresh pairing link", new_device),
         ("Verify live exits", verify),
         ("Manage location", manage_location),
         ("Sync missing profiles", profiles.sync_profiles),
@@ -247,13 +247,15 @@ def menu():
         ("Refresh location catalogue", picker.refresh),
         ("Update gateway", update_gateway),
     )
-    actions = setup_actions + device_actions + maintenance_actions
+    actions = setup_actions + device_actions + maintenance_actions + (("New Apple TV or fresh profile link", new_apple_tv),)
     last_device_option = len(setup_actions) + len(device_actions)
     while True:
         print("\nMysterium VPN Gateway")
         for number, (label, _) in enumerate(actions, 1):
             if number == last_device_option + 1:
                 print("\nMaintenance")
+            if number == len(actions):
+                print("\nApple TV")
             print(f"  {number:2}  {label}")
         print("   0  Exit")
         option = input("Select: ").strip()
@@ -264,7 +266,7 @@ def menu():
         number = int(option)
         _, action = actions[number - 1]
         try:
-            if len(setup_actions) < number <= last_device_option:
+            if len(setup_actions) < number <= last_device_option or action is new_apple_tv:
                 with locked(ROOT / "admin.lock"):
                     action(load_state())
             else:
@@ -273,8 +275,8 @@ def menu():
             print(f"Unable to complete option {option}. {error}", file=sys.stderr)
 
 
-def new_device(state):
-    device_name = name_prompt("Device name: ", ())
+def new_device(state, apple_tv=False):
+    device_name = name_prompt("Apple TV name: " if apple_tv else "Device name: ", ())
     number = next((number for number, name in state["clients"].items()
                    if name.casefold() == device_name.casefold()), None)
     number = number or next_id(state["clients"], range(2, 255))
@@ -282,6 +284,11 @@ def new_device(state):
         current_admin = picker.device_admin_enabled(number)
     except FileNotFoundError as error:
         raise ValueError("Enable the location picker first with sudo mvg picker-setup.") from error
+    if apple_tv:
+        if current_admin:
+            raise ValueError("That name belongs to an admin device. Choose a separate Apple TV name.")
+        provision_device(state, number, device_name, trusted_admin=False, apple_tv=True)
+        return
     print("An admin device's newly paired browsers can control every device without a PIN.")
     answer = input(f"Is this an admin device? [{'Y/n' if current_admin else 'y/N'}]: ").strip().lower()
     if answer not in ("", "y", "yes", "n", "no"):
@@ -290,7 +297,11 @@ def new_device(state):
     provision_device(state, number, device_name, trusted_admin=trusted_admin)
 
 
-def provision_device(state, number, name, trusted_admin=None):
+def new_apple_tv(state):
+    new_device(state, apple_tv=True)
+
+
+def provision_device(state, number, name, trusted_admin=None, apple_tv=False):
     try:
         address = picker.settings()["address"]
     except FileNotFoundError as error:
@@ -304,10 +315,19 @@ def provision_device(state, number, name, trusted_admin=None):
                                      "picker_ipv4": address, **target}
         save_state(state)
     profiles.sync_profiles(state)
-    profile = profiles.pair_dir(int(slot), int(number)) / "wireguard.conf"
-    print(f"WireGuard profile for {state['clients'][number]}: {profile}", flush=True)
-    print_wireguard_qr(profile)
-    print("Open your device link, choose a location, then turn on its WireGuard tunnel.")
+    directory = profiles.pair_dir(int(slot), int(number))
+    if apple_tv:
+        profile = directory / "apple.mobileconfig"
+        print(f"Apple TV IKEv2 profile for {state['clients'][number]}: {profile}", flush=True)
+        url = download.publish(profile, state["endpoint"])
+        print(f"Apple TV HTTPS profile install link (valid for 10 minutes): {url}", flush=True)
+        print("Install this profile on the Apple TV. Any paired admin browser can select its location.")
+        print("The private picker link below is optional for device-only control from another browser.")
+    else:
+        profile = directory / "wireguard.conf"
+        print(f"WireGuard profile for {state['clients'][number]}: {profile}", flush=True)
+        print_wireguard_qr(profile)
+        print("Open your device link, choose a location, then turn on its WireGuard tunnel.")
     if trusted_admin is not None:
         picker.set_device_admin(number, trusted_admin)
     picker.print_invite(number, state)
@@ -323,7 +343,7 @@ def main():
     parser = argparse.ArgumentParser(description="Mysterium VPN Gateway")
     parser.add_argument("command", nargs="?", default="menu",
                         choices=("menu", "init", "boot", "worker", "sync", "verify", "web-setup", "residential-only", "serve",
-                                 "picker-setup", "picker-invite", "new-device", "picker-admin", "picker-revoke", "picker-server", "picker-refresh"))
+                                 "picker-setup", "picker-invite", "new-device", "new-device-appletv", "picker-admin", "picker-revoke", "picker-server", "picker-refresh"))
     parser.add_argument("values", nargs="*")
     arguments = parser.parse_args()
     command, values = arguments.command, arguments.values
@@ -351,11 +371,13 @@ def main():
         if input(f"Revoke all browser pairings and unused links for {options[owner]}? [y/N] ").strip().lower() == "y":
             picker.revoke(owner)
             print("Browser access revoked. VPN profiles and connections are unchanged.")
-    elif command in ("new-device", "picker-invite"):
+    elif command in ("new-device", "new-device-appletv", "picker-invite"):
         with locked(ROOT / "admin.lock"):
             state = load_state()
             if command == "new-device":
                 new_device(state)
+            elif command == "new-device-appletv":
+                new_apple_tv(state)
             else:
                 number = choose(state["clients"], "Client")
                 provision_device(state, number, state["clients"][number])

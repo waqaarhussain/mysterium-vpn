@@ -169,6 +169,46 @@ class PickerTests(unittest.TestCase):
             self.assertEqual(qr.call_args.kwargs["data"], "[Interface]\nPrivateKey=test\n")
             self.assertEqual([call.args[0] for call in invite.call_args_list], ["4", "4"])
 
+    def test_appletv_registration_prints_direct_profile_link_no_qr_and_reuses_slot(self):
+        target = {"type": "residential", "country": "GB", "city": ""}
+        directory = self.path / "4"
+        directory.mkdir()
+        (directory / "apple.mobileconfig").write_bytes(b"test-profile")
+        url = "https://vpn.example.test/" + "a" * 32 + ".mobileconfig"
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), patch("builtins.input", side_effect=["Living Room Apple TV"] * 2) as prompt, patch.object(
+            main, "initial_device_target", return_value=target
+        ) as authorize, patch.object(main.profiles, "pair_dir", return_value=directory), patch.object(
+            main.profiles, "sync_profiles"
+        ), patch.object(main, "save_state") as save, patch.object(main, "print_wireguard_qr") as qr, patch.object(
+            main.download, "publish", return_value=url
+        ) as publish:
+            main.new_apple_tv(self.state)
+            main.new_apple_tv(self.state)
+            self.assertEqual(prompt.call_count, 2)
+            self.assertEqual(self.state["clients"]["4"], "Living Room Apple TV")
+            self.assertEqual(self.state["locations"]["3"]["owner"], "4")
+            authorize.assert_called_once_with(3)
+            save.assert_called_once()
+            qr.assert_not_called()
+            self.assertEqual(publish.call_count, 2)
+            for call in publish.call_args_list:
+                self.assertEqual(call.args, (directory / "apple.mobileconfig", self.state["endpoint"]))
+            self.assertFalse(picker.device_admin_enabled("4"))
+        self.assertIn("Apple TV HTTPS profile install link (valid for 10 minutes): " + url, output.getvalue())
+        self.assertEqual(output.getvalue().count("Private device link"), 2)
+        self.assertNotIn("WireGuard profile", output.getvalue())
+
+    def test_appletv_cannot_accidentally_repurpose_trusted_admin_identity(self):
+        picker.set_device_admin("2", True)
+        with patch("builtins.input", return_value="iPhone"), patch.object(
+            main, "provision_device"
+        ) as provision:
+            with self.assertRaisesRegex(ValueError, "admin device"):
+                main.new_apple_tv(self.state)
+            provision.assert_not_called()
+        self.assertTrue(picker.device_admin_enabled("2"))
+
     def test_admin_pairing_and_pin(self):
         token = self.pair("admin")
         with patch.object(picker, "load_state", return_value=self.state), patch.object(

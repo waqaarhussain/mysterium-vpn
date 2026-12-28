@@ -77,7 +77,7 @@ curl -fsSL https://codeload.github.com/waqaarhussain/mysterium-vpn/tar.gz/refs/h
 mkdir "$stage/app"
 tar -xzf "$stage/source.tar.gz" -C "$stage/app" --strip-components=1 --no-same-owner
 app=$stage/app
-for script in "$app/install.sh" "$app/bin/mvg" "$app/bin/mvg-helper" "$app/bin/mvg-update" "$app/bin/new-device"; do
+for script in "$app/install.sh" "$app/bin/mvg" "$app/bin/mvg-helper" "$app/bin/mvg-update" "$app/bin/new-device" "$app/bin/new-device-appletv"; do
     bash -n "$script"
 done
 python3 -m compileall -q "$app/mvg" "$app/bin/wg-quick"
@@ -112,7 +112,7 @@ chmod 644 "$app/mvg/"picker.{html,css,js}
 chmod 755 "$app/bin/"*
 release=$base/releases/${stage##*.}
 mv "$app" "$release"
-install -m 755 "$release/bin/mvg" "$release/bin/mvg-helper" "$release/bin/mvg-update" "$release/bin/new-device" /usr/local/bin/
+install -m 755 "$release/bin/mvg" "$release/bin/mvg-helper" "$release/bin/mvg-update" "$release/bin/new-device" "$release/bin/new-device-appletv" /usr/local/bin/
 if [[ ! -e /usr/local/bin/helper && ! -L /usr/local/bin/helper ]]; then
     ln -s mvg-helper /usr/local/bin/helper
 fi
@@ -165,4 +165,4 @@ if [[ ! -f /var/lib/mysterium-gateway/picker.json ]]; then
 fi
 # Keep active tunnels running across a source update. A reboot or a deliberate
 # gateway service restart applies changed host networking.
-printf '\nUse new-device to register a device, mvg-helper for the menu, or sudo mvg-update for updates.\n'
+printf '\nUse new-device for WireGuard devices, new-device-appletv for Apple TV, mvg-helper for the menu, or sudo mvg-update for updates.\n'

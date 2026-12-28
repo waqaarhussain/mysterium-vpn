@@ -35,11 +35,11 @@ Keep the provider's existing SSH allowance. If your host firewall drops forwardi
 
 ## Helper
 
-Type `helper` to open the 12-option Mysterium menu. If another tool already owns `helper` on the VPS, type `mvg-helper`.
+Type `helper` to open the 13-option Mysterium menu. If another tool already owns `helper` on the VPS, type `mvg-helper`.
 
 1. **Restart automatic Caddy HTTPS.** Normally no action is required; Caddy automatically obtains and renews certificates.
 2. **Set up location picker.** Authorise access to the Mysterium location catalogue and pair your admin browser.
-3. **New device or fresh pairing link.** Create a WireGuard profile and private link, or enter an existing device name to issue a fresh link.
+3. **New WireGuard device or fresh pairing link.** Create a WireGuard profile and private link, or enter an existing device name to issue a fresh link.
 4. **Verify live exits.** Check the VPS IP and each saved location in parallel using an independent HTTPS IPv4 probe. Service status alone only shows local state.
 5. **Manage location.** Start, pause, reauthorise or change the target. Changing the exit of a saved location keeps its profile credentials and display name.
 6. **Sync missing profiles.** Retry generation or registration after an interrupted run. Profile files already created are reused.
@@ -49,6 +49,7 @@ Type `helper` to open the 12-option Mysterium menu. If another tool already owns
 10. **Create admin pairing link.** Print a fresh one-time admin pairing code.
 11. **Refresh location catalogue.** Request up-to-date countries.
 12. **Update gateway.** Install the latest gateway release and reopen the menu.
+13. **New Apple TV or fresh profile link.** Register a standard Apple TV device and print its IKEv2 download and private picker links immediately.
 
 Enabled upstream locations start after a reboot. The service checks actual upstream HTTPS traffic, retries a failed tunnel, and preserves the selected residential country when reconnecting. A paused location stays paused through reboot. The gateway never changes a location to another country as fallback.
 
@@ -56,7 +57,7 @@ Enabled upstream locations start after a reboot. The service checks actual upstr
 
 Caddy automatically provides publicly trusted HTTPS for the same public IPv4 address used by the gateway. This certificate is independent of the IKEv2 certificate and client identity inside the Apple profile.
 
-Request a link in helper option 9 once HTTPS is ready. Each link is a random bearer URL on TCP 443, expires after ten minutes and is cleared on reboot. The backend serves only minted profiles, and access logging is disabled. Keep the URL private while it is valid. You can also securely transfer the local `.mobileconfig` file instead.
+Run `new-device-appletv` once HTTPS is ready (or use helper option 13). Enter the name of the Apple TV. The command registers a standard, device-only picker identity, performs the subscription authorisation if needed, and prints its IKEv2 profile download link directly, with no WireGuard QR or admin question. Run it with the exact same name to reissue the link without replacing the profile or consuming another location. Helper option 9 can also regenerate a link for an existing profile. Each link is a random bearer URL on TCP 443, expires after ten minutes and is cleared on reboot. The backend serves only minted profiles, and access logging is disabled. Keep the URL private while it is valid. You can also securely transfer the local `.mobileconfig` file instead.
 
 If HTTPS is not working, check the public IP and inbound TCP 80/443, then inspect:
 
@@ -126,13 +127,13 @@ The mock test authorises ten CLI processes, confirms ten different WireGuard key
 Run the installer above for a new VPS or update an existing gateway with `sudo mvg-update`. Caddy sets up automatic public-IP HTTPS; open TCP 80 and 443. No hostname needed.
 
 1. If setup was not completed during installation, run `sudo mvg picker-setup`. Enter your admin PIN locally and approve the Mysterium browser request for catalogue access. Open the printed **admin picker URL** in the browser you want to authorise (including on your phone). Tap **Admin**, enter the one-time admin pairing code from the VPS, then enter your PIN. No laptop browser is required.
-2. Run `new-device` or choose **3 New device** in `mvg-helper`. Enter the device name. Answer **Is this an admin device?**: choose Yes only for a trusted controller whose newly paired browsers should manage every device without a PIN; choose No for a device whose browsers should manage that device only. Approve the official Mysterium sign-in if prompted. The command prints a half-height terminal QR for the WireGuard profile and a private device link. Scan the QR into WireGuard and give the link to that device’s user. If your terminal is narrow, widen it to keep the QR from wrapping. The saved `.conf` path is also printed.
+2. For iPhone, iPad, Android, Windows, macOS and other WireGuard-capable devices, run `new-device` or choose **3 New WireGuard device** in `mvg-helper`. Enter the device name. Answer **Is this an admin device?**: choose Yes only for a trusted controller whose newly paired browsers should manage every device without a PIN; choose No for a device whose browsers should manage that device only. Approve the official Mysterium sign-in if prompted. The command prints a half-height terminal QR for the WireGuard profile and a private device link. Scan the QR into WireGuard and give the link to that device’s user. If your terminal is narrow, widen it to keep the QR from wrapping. The saved `.conf` path is also printed.
 3. The device’s private link pairs its browser automatically when opened within 15 minutes. After pairing, that browser can revisit the picker and choose its residential country from the alphabetically sorted list or disconnect. Run `new-device` with the same name to issue a fresh one-time link with the same profile. Each link pairs one browser; issuing another link or pairing another browser does not invalidate the other browsers. Choosing Yes for an existing device requires opening a fresh link to grant PIN-free admin; choosing No immediately removes such admin authority from all that device’s previous sessions. Admin can view all registered devices, including any marked **Setup needed**.
 4. On the **VPN Location** page, use **Connect** and **Disconnect** to start or stop the device's Mysterium exit. Residential-only enforcement remains active even though the picker does not display a separate label. You can leave the device's WireGuard or IKEv2 connection enabled while changing the exit.
 
 ### Control an Apple TV from a phone
 
-Register the Apple TV with its own `new-device` slot. In `sudo mvg-helper`, choose **Show WireGuard QR and Apple TV profile**, select that device/location and request the temporary HTTPS profile link. Install the IKEv2 profile on the Apple TV and pair its private picker link on the phone used to control it. Choose No for the Apple TV admin question if the TV users should only manage its own location. Use a separate private link for each authorised browser. On your own trusted admin phone, choose Yes when registering your phone and open its new private link; it will display all devices immediately without a PIN. You can then control the Apple TV too. A normal browser can be paired to one device identity at a time.
+Run `new-device-appletv` to register the Apple TV with its own slot. Enter a unique name such as Living Room Apple TV, approve the subscription request if prompted, then install the IKEv2 profile from the printed 10-minute HTTPS link. No WireGuard QR or admin question is printed; the Apple TV picker identity is standard by default. Any already paired admin browser can control the Apple TV immediately, with no need to open the optional private device-only picker link. Use that link only for a browser that should control the Apple TV alone. On your and your spouse’s trusted admin phones, use `new-device`, choose Yes for admin, and open their new private links. Both can control the Apple TV and all other devices independently. A normal browser can be paired to one device identity at a time. The two registration commands select the appropriate setup output while preserving the underlying dual-protocol profile storage and existing credentials.
 
 Leave the gateway VPN enabled on the Apple TV or iPhone, then select a country and connect on the picker. Disconnecting in the picker stops only that upstream exit; it does not disable the device's gateway tunnel or the other slots. While disconnected, ordinary routed internet is blocked until an exit connects again. The existing `45.88.89.23` exception still applies, WireGuard excludes the VPS public IPv4 address so the HTTPS picker remains reachable, and the Apple profile excludes directly attached local networks. VPN control packets and traffic outside the client's VPN routes are not blocked. If the VPN itself is disabled, the device follows its own network policy. Test this on the actual iPhone and Apple TV before relying on the behaviour.
 
