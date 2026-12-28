@@ -12,6 +12,7 @@ import socketserver
 import subprocess
 import threading
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from getpass import getpass
 
@@ -85,46 +86,51 @@ def print_invite(owner, state):
         print(f"Private device link (pair within 15 minutes): {url}#pair={code}")
 
 
+def country_entries(listing):
+    """Parse the official CLI's one- or two-column English country table."""
+    entries = {}
+    for line in listing.splitlines():
+        for code, name in re.findall(r"(?:^| {4,})([A-Z]{2}) {2,}(.+?)(?= {4,}[A-Z]{2} {2,}|$)", line):
+            entries[code] = name.strip()
+    def sort_key(code):
+        name = unicodedata.normalize("NFKD", entries[code])
+        return "".join(c for c in name if not unicodedata.combining(c)).casefold(), code
+    return {code: entries[code] for code in sorted(entries, key=sort_key)}
+
+
 def catalog(kind, country="", fresh=False):
     if kind != IP_TYPE or not isinstance(country, str) or (country and not re.fullmatch(r"[A-Z]{2}", country)):
         raise ValueError("Choose an available residential country.")
+    # Older tabs may request cities. Return no options and never query them.
+    if country:
+        return {"values": [], "updated": int(time.time())}
     with locked(ROOT / "catalog.lock"):
         path = ROOT / "catalog.json"
         cache = json.loads(path.read_text()) if path.exists() else {}
-        key = f"{kind}/{country}"
+        key = f"{kind}/"
         existing = cache.get(key)
-        if not fresh and existing and time.time() - existing["updated"] < 3600:
+        if (not fresh and existing and existing.get("format") == 2
+                and time.time() - existing["updated"] < 3600):
             return existing
-        subtree = ("cities", "--country", country) if country else ("countries",)
-        result = network.cli(1, *subtree, "--ip-type", kind, capture=True, timeout=12, state_slot="catalog")
+        result = network.cli(1, "countries", "--ip-type", kind, capture=True, timeout=12, state_slot="catalog")
         listing = result.stdout.partition("\n\n")[2]
-        if country:
-            values = [item.strip() for item in re.split(r"\n| {4,}", listing) if item.strip()]
-        else:
-            if "CODE" not in listing and "Available countries (0)" not in result.stdout:
-                raise ValueError("Mysterium returned an unreadable country list.")
-            values = re.findall(r"(?:^| {4,})([A-Z]{2}) {2,}", listing, re.MULTILINE)
-        record = {"values": sorted(set(values)), "updated": int(time.time())}
-        cache[key] = record
-        write_file(path, json.dumps(cache))
+        if "CODE" not in listing and "Available countries (0)" not in result.stdout:
+            raise ValueError("Mysterium returned an unreadable country list.")
+        # The previous parser handled country codes reliably, so retain all
+        # codes even if an upstream change prevents extracting a display name.
+        entries = country_entries(listing)
+        codes = set(re.findall(r"(?:^| {4,})([A-Z]{2}) {2,}", listing, re.MULTILINE))
+        values = list(entries) + sorted(codes - entries.keys())
+        record = {"format": 2, "values": values, "updated": int(time.time())}
+        write_file(path, json.dumps({key: record}))
         return record
 
 
 def refresh():
-    state = load_state()
-    targets = [(IP_TYPE, "")]
-    targets.extend({(IP_TYPE, location["country"])
-                    for location in state["locations"].values()})
-    path = ROOT / "catalog.json"
-    if path.exists():
-        cutoff = time.time() - 7200
-        targets.extend(tuple(key.split("/")) for key, record in json.loads(path.read_text()).items()
-                       if key.startswith(IP_TYPE + "/") and key.split("/")[1] and record["updated"] > cutoff)
-    for kind, country in dict.fromkeys(targets):
-        try:
-            catalog(kind, country, fresh=True)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            print(f"Mysterium catalogue refresh failed for {kind} {country}.", flush=True)
+    try:
+        catalog(IP_TYPE, fresh=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print("Mysterium residential country catalogue refresh failed.", flush=True)
 
 
 def paired_slots(state):
@@ -232,7 +238,7 @@ class Control:
         with self.guard:
             job = dict(self.jobs.get(slot, {}))
         return {"id": device, "name": state["clients"][device], "active": active, "live": bool(address), "exit": address,
-                "target": {key: location[key] for key in ("type", "country", "city")}, **job}
+                "target": {"type": IP_TYPE, "country": location["country"], "city": ""}, **job}
 
     def change(self, device, slot, operation, body):
         message = ""
@@ -241,14 +247,11 @@ class Control:
                 kind = body.get("type", IP_TYPE)
                 if kind != IP_TYPE:
                     raise ValueError("Only residential exits are supported.")
-                country, city = (body.get(key) for key in ("country", "city"))
-                if (not isinstance(country, str) or not re.fullmatch(r"[A-Z]{2}", country)
-                        or not isinstance(city, str) or len(city) > 200):
-                    raise ValueError("Choose a country and city from the current list.")
+                country = body.get("country")
+                if not isinstance(country, str) or not re.fullmatch(r"[A-Z]{2}", country):
+                    raise ValueError("Choose a country from the current list.")
                 if country not in catalog(kind, fresh=True)["values"]:
                     raise ValueError("That country is no longer available.")
-                if city and city not in catalog(kind, country, fresh=True)["values"]:
-                    raise ValueError("That city is no longer available.")
             unit = f"mvg-location@{slot}.service"
             with locked(ROOT / "admin.lock"):
                 if command("is-active", "--quiet", "mvg-gateway.service", check=False).returncode:
@@ -260,7 +263,7 @@ class Control:
                     command("disable", "--now", unit)
                 else:
                     command("stop", unit)
-                    state["locations"][slot].update(type=kind, country=country, city=city)
+                    state["locations"][slot].update(type=kind, country=country, city="")
                     save_state(state)
                     command("enable", "--now", unit)
         except ValueError as error:

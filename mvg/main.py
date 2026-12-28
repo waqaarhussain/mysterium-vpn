@@ -53,8 +53,7 @@ def choose(items, label, display=str):
 
 
 def location_label(location):
-    city = f' / {location["city"]}' if location["city"] else ""
-    return f'{location["name"]} ({location["country"]}{city}, {location["type"]})'
+    return f'{location["name"]} ({location["country"]}, {location["type"]})'
 
 
 def country_listing(slot, kind, auto_auth):
@@ -87,18 +86,17 @@ def available_target(slot, auto_auth):
     kind = IP_TYPE
     with network.slot_lock(slot):
         countries = country_listing(slot, kind, auto_auth)
-        print(countries.rstrip())
+        entries = picker.country_entries(countries.partition("\n\n")[2])
+        available = country_codes(countries)
+        if entries and set(entries) == set(available):
+            for code, name in entries.items():
+                print(f"  {code}  {name}")
+        else:
+            print(countries.rstrip())
         country = input("Country code: ").strip().upper()
         if country not in country_codes(countries):
             raise ValueError("Choose a country code from the current list.")
-        cities = network.cli(slot, "cities", "--country", country, "--ip-type", kind, capture=True).stdout
-        print(cities.rstrip())
-        city = input("City/state identifier (blank for any in this country): ").strip()
-        listing = cities.partition("\n\n")[2]
-        available = {item.strip() for item in re.split(r"\n| {4,}", listing) if item.strip()}
-        if city and city not in available:
-            raise ValueError("Enter a city/state identifier exactly as shown.")
-    return {"country": country, "city": city, "type": kind}
+    return {"country": country, "city": "", "type": kind}
 
 
 def start_location(slot):
@@ -199,20 +197,30 @@ def configure_https():
 
 
 def residential_only(state):
-    """Stop old non-residential sessions before converting their saved target."""
+    """Migrate legacy hosting and city-specific exits without changing other slots."""
     for slot, location in state["locations"].items():
-        if location.get("type") == IP_TYPE:
-            continue
-        pause_location(slot)
-        location.update(type=IP_TYPE, city="")
-        save_state(state)
-        print(f"Location {slot} paused and changed to residential; choose a residential exit to resume.")
+        if location.get("type") != IP_TYPE:
+            pause_location(slot)
+            location.update(type=IP_TYPE, city="")
+            save_state(state)
+            print(f"Location {slot} paused and changed to residential; choose a residential exit to resume.")
+        elif location.get("city"):
+            # Only restart slots that were genuinely using a city. Leave
+            # working country-only tunnels uninterrupted, and paused ones paused.
+            active = systemctl("is-active", "--quiet", unit(slot), check=False).returncode == 0
+            if active:
+                systemctl("stop", unit(slot))
+            location["city"] = ""
+            save_state(state)
+            if active:
+                systemctl("start", unit(slot))
+            print(f"Location {slot} now uses country-only selection.")
     catalog = ROOT / "catalog.json"
     with locked(ROOT / "catalog.lock"):
         if catalog.exists():
             cache = json.loads(catalog.read_text())
             write_file(catalog, json.dumps({k: v for k, v in cache.items()
-                                                          if k.startswith(IP_TYPE + "/")}))
+                                                          if k == IP_TYPE + "/"}))
 
 
 def update_gateway():

@@ -123,8 +123,8 @@ systemctl daemon-reload
 if [[ $mode == --install ]]; then
     /usr/local/bin/mvg init "$endpoint"
 fi
-# Pause any legacy hosting exits before starting the new web services.
-# This preserves their profile credentials and requires an explicit residential exit choice.
+# Migrate legacy hosting and city-specific exits before starting the web services.
+# This preserves profile credentials and leaves country-only tunnels running.
 if [[ $mode == --update ]]; then
     # Do not let the old picker accept requests during migration.
     systemctl stop mvg-picker-catalog.timer mvg-picker-catalog.service mvg-picker.service

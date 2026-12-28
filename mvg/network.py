@@ -243,8 +243,8 @@ def worker(slot):
     location = load_state()["locations"][str(slot)]
     if location.get("type") != IP_TYPE:
         raise ValueError("Non-residential exits are disabled. Select a residential location.")
-    args = ["connect", "--country", location["country"], "--ip-type", IP_TYPE,
-            f"--city={location['city']}"]
+    # Explicitly clear any saved CLI city default; the gateway is country-only.
+    args = ["connect", "--country", location["country"], "--ip-type", IP_TYPE, "--city="]
     stop = False
     health = RUN / f"picker-exit-{slot}" if "owner" in location else None
 

@@ -107,7 +107,8 @@ class PickerTests(unittest.TestCase):
     def test_switch_and_disconnect_only_touch_assigned_slot(self):
         def catalog(kind, country="", fresh=False):
             self.assertTrue(fresh)
-            return {"values": ["Paris"] if country else ["FR"]}
+            self.assertEqual(country, "")
+            return {"values": ["FR"]}
 
         with patch.object(picker, "catalog", side_effect=catalog), patch.object(
             picker, "load_state", return_value=self.state
@@ -118,11 +119,26 @@ class PickerTests(unittest.TestCase):
             self.control.change("2", "1", "connect", {"country": "FR", "city": "Paris", "type": "residential"})
             self.control.change("2", "1", "disconnect", {})
             self.assertFalse(self.control.jobs["1"]["error"])
-            self.assertEqual(self.state["locations"]["1"]["city"], "Paris")
+            self.assertEqual(self.state["locations"]["1"]["country"], "FR")
+            self.assertEqual(self.state["locations"]["1"]["city"], "")
             self.assertEqual(self.state["locations"]["2"], original)
             self.assertEqual([call.args for call in command.call_args_list if "mvg-location@1.service" in call.args],
                              [("stop", "mvg-location@1.service"), ("enable", "--now", "mvg-location@1.service"),
                               ("disable", "--now", "mvg-location@1.service")])
+
+    def test_country_catalog_sorted_by_name_and_never_queries_cities(self):
+        table = ("Available countries (6) for IP type: residential\n\n"
+                 "CODE  COUNTRY              CODE  COUNTRY\n"
+                 "AU    Australia            GB    United Kingdom\n"
+                 "AT    Austria              DE    Germany\n"
+                 "CA    Canada               US    United States\n")
+        with patch.object(picker.network, "cli", return_value=SimpleNamespace(stdout=table)) as cli:
+            self.assertEqual(picker.catalog("residential")["values"],
+                             ["AU", "AT", "CA", "DE", "GB", "US"])
+            # Legacy open tabs asking for cities are given no options.
+            self.assertEqual(picker.catalog("residential", "US")["values"], [])
+            cli.assert_called_once_with(1, "countries", "--ip-type", "residential", capture=True,
+                                        timeout=12, state_slot="catalog")
 
     def test_rejects_non_residential_even_for_authorized_device(self):
         token = self.pair("2")
@@ -159,8 +175,15 @@ class PickerTests(unittest.TestCase):
             origin = f"https://127.0.0.1:{web.server_port}"
             try:
                 with urllib.request.urlopen(origin + "/picker/", context=trusted) as page:
-                    self.assertIn(b"Mysterium Gateway", page.read())
+                    html = page.read()
+                    self.assertIn(b"Mysterium Gateway", html)
+                    self.assertIn(b"/picker/app-country-v2.js", html)
+                    self.assertNotIn(b'name="city"', html)
                     self.assertIn("frame-ancestors 'none'", page.headers["Content-Security-Policy"])
+
+                with urllib.request.urlopen(origin + "/picker/app-country-v2.js", context=trusted) as asset:
+                    self.assertIn(b"countryCollator.compare", asset.read())
+                    self.assertEqual(asset.headers["Cache-Control"], "no-store")
 
                 def post(operation, body, sender=origin, cookie=""):
                     request = urllib.request.Request(origin + "/picker/api/" + operation,

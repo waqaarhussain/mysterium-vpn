@@ -1,9 +1,9 @@
 const byId = id => document.getElementById(id);
 const cards = new Map();
-const names = new Intl.DisplayNames([navigator.language], {type: 'region'});
+// Display and sort the same English names everywhere, regardless of device locale.
+const names = new Intl.DisplayNames(['en-GB'], {type: 'region'});
 const countryName = country => names.of(country) || country;
-const countryCollator = new Intl.Collator(navigator.language, {sensitivity: 'base'});
-const alphabeticCountries = values => [...values].sort((a, b) => countryCollator.compare(countryName(a), countryName(b)));
+const countryCollator = new Intl.Collator('en-GB', {sensitivity: 'base'});
 let polling = false;
 let adminOpen = false;
 
@@ -20,36 +20,32 @@ function show(id) {
   for (const page of ['pair', 'unlock', 'dashboard']) byId(page).hidden = id !== page;
 }
 
-function choices(select, values, current, empty, display = value => value) {
-  select.replaceChildren(new Option(empty, ''));
-  for (const value of values) select.add(new Option(display(value), value));
-  if (current && !values.includes(current)) {
-    const unavailable = new Option(display(current) + ' (unavailable)', current);
-    unavailable.disabled = true;
-    select.add(unavailable);
+function choices(select, values, current) {
+  select.replaceChildren(new Option('Choose a country', ''));
+  const available = new Set(values);
+  const entries = [...available];
+  if (current && !available.has(current)) entries.push(current);
+  // Sort by the exact visible name before adding every option, including a
+  // previously selected but now unavailable country. Only the placeholder is first.
+  entries.sort((a, b) => countryCollator.compare(countryName(a), countryName(b)) || a.localeCompare(b));
+  for (const value of entries) {
+    const option = new Option(countryName(value) + (available.has(value) ? '' : ' (unavailable)'), value);
+    option.disabled = !available.has(value);
+    select.add(option);
   }
   select.value = current || '';
 }
 
-async function fill(form, target, citiesOnly = false) {
+async function fill(form, target) {
   const revision = (form.revision || 0) + 1;
   form.revision = revision;
-  const {country, city} = form.elements;
   const submit = form.querySelector('.primary');
   submit.disabled = true;
   form.loading = true;
   try {
-    if (!citiesOnly) {
-      const result = await api('locations', {});
-      if (form.revision !== revision) return;
-      choices(country, alphabeticCountries(result.values), target.country, 'Choose a country', countryName);
-    }
-    choices(city, [], '', 'Any city');
-    if (country.value && !country.selectedOptions[0].disabled) {
-      const result = await api('locations', {country: country.value});
-      if (form.revision !== revision) return;
-      choices(city, result.values, target.city, 'Any city');
-    }
+    const result = await api('locations', {});
+    if (form.revision !== revision) return;
+    choices(form.elements.country, result.values, target.country);
   } catch (error) {
     if (form.revision === revision) form.closest('.device').querySelector('.error').textContent = error.message;
   } finally {
@@ -61,9 +57,9 @@ async function fill(form, target, citiesOnly = false) {
 }
 
 function updateButtons(form) {
-  const {country, city} = form.elements;
+  const {country} = form.elements;
   form.querySelector('.primary').disabled = Boolean(form.loading || form.device.busy ||
-    !country.value || country.selectedOptions[0]?.disabled || city.selectedOptions[0]?.disabled);
+    !country.value || country.selectedOptions[0]?.disabled);
   form.querySelector('.disconnect').disabled = form.device.busy || !form.device.active;
 }
 
@@ -71,8 +67,7 @@ function makeCard(device) {
   const card = byId('card').content.firstElementChild.cloneNode(true);
   const form = card.querySelector('form');
   form.device = device;
-  form.elements.country.addEventListener('change', () => fill(form, {}, true));
-  form.elements.city.addEventListener('change', () => updateButtons(form));
+  form.elements.country.addEventListener('change', () => updateButtons(form));
   form.addEventListener('submit', event => {
     event.preventDefault();
     change(form, 'connect');
@@ -90,7 +85,7 @@ async function change(form, action) {
   form.device.busy = true;
   updateButtons(form);
   try {
-    await api(action, {device: form.device.id, ...Object.fromEntries(new FormData(form))});
+    await api(action, {device: form.device.id, country: form.elements.country.value});
     await update();
   } catch (error) {
     form.device.busy = false;
@@ -115,8 +110,7 @@ function render(device) {
     card.pendingSetup = false;
     fill(form, device.target);
   }
-  card.querySelector('.current').textContent = [countryName(device.target.country),
-    device.target.city || 'Any city', device.exit].filter(Boolean).join(' · ');
+  card.querySelector('.current').textContent = [countryName(device.target.country), device.exit].filter(Boolean).join(' · ');
   const badge = card.querySelector('.badge');
   const state = device.busy ? 'Switching' : device.live ? 'Connected' : device.active ? 'Connecting' : 'Disconnected';
   badge.textContent = state;
