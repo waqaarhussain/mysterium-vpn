@@ -23,7 +23,7 @@ SOCKET = RUN / "picker.sock"
 SESSION_AGE = 90 * 86400
 TOKEN = re.compile(r"[A-Za-z0-9_-]{32}")
 AUTH_VERSION = 2
-MIN_PASSWORD = 12
+MIN_PASSWORD = 8
 MAX_PASSWORD = 128
 LOGIN_ATTEMPTS = 5
 LOGIN_RETRY = 300
@@ -54,9 +54,9 @@ def configured(config):
 
 
 def prompt_password():
-    password = getpass("Shared picker password (12-128 characters): ")
+    password = getpass(f"Shared picker password ({MIN_PASSWORD}-{MAX_PASSWORD} characters): ")
     if not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
-        raise ValueError("Use a strong password of 12 to 128 characters.")
+        raise ValueError(f"Use a strong password of {MIN_PASSWORD} to {MAX_PASSWORD} characters.")
     if password != getpass("Confirm shared picker password: "):
         raise ValueError("Passwords do not match.")
     return password
