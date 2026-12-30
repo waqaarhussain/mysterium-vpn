@@ -112,14 +112,14 @@ class PickerTests(unittest.TestCase):
 
     def test_password_reset_requires_matching_strong_password_and_revokes_sessions(self):
         token = self.login()
-        with patch.object(picker, "getpass", return_value="1234"):
-            with self.assertRaisesRegex(ValueError, "12 to 128"):
+        with patch.object(picker, "getpass", return_value="seven77"):
+            with self.assertRaisesRegex(ValueError, "8 to 128"):
                 picker.set_password()
         with patch.object(picker, "getpass", side_effect=["new-long-password", "different-password"]):
             with self.assertRaisesRegex(ValueError, "do not match"):
                 picker.set_password()
         self.assertIsNone(self.control.authenticate(token, "devices", {}))
-        with patch.object(picker, "getpass", return_value="new-long-password"), patch.object(
+        with patch.object(picker, "getpass", return_value="A!bC7$xy"), patch.object(
             picker, "load_state", return_value=self.state
         ):
             picker.set_password()
@@ -127,7 +127,7 @@ class PickerTests(unittest.TestCase):
             self.control.authenticate(token, "devices", {})
         with self.assertRaises(PermissionError):
             self.login()
-        self.assertTrue(self.login(password="new-long-password"))
+        self.assertTrue(self.login(password="A!bC7$xy"))
 
     def test_login_rate_limit_is_persistent_and_does_not_block_existing_sessions(self):
         token = self.login()
