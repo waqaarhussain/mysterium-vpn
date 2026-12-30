@@ -23,7 +23,7 @@ p { color: var(--muted); line-height: 1.5; }
 .panel > p { margin-top: 6px; }
 .devices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 350px), 1fr)); gap: 10px; }
 .panel { padding: clamp(17px, 5vw, 26px); background: var(--surface); border: 1px solid var(--line); border-radius: 21px; box-shadow: 0 14px 36px #04071157; }
-#pair, #unlock { max-width: 460px; }
+#login { max-width: 460px; }
 .device { padding: 12px; border-radius: 15px; min-width: 0; box-shadow: none; }
 .device-header { min-width: 0; }
 .device-name {

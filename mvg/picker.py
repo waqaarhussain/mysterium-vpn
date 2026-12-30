@@ -22,6 +22,11 @@ from .common import ROOT, RUN, SLOTS, IP_TYPE, execute, load_state, locked, save
 SOCKET = RUN / "picker.sock"
 SESSION_AGE = 90 * 86400
 TOKEN = re.compile(r"[A-Za-z0-9_-]{32}")
+AUTH_VERSION = 2
+MIN_PASSWORD = 12
+MAX_PASSWORD = 128
+LOGIN_ATTEMPTS = 5
+LOGIN_RETRY = 300
 
 
 def settings():
@@ -37,11 +42,56 @@ def digest(secret):
 
 
 def password_hash(password, salt):
-    return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex()
+    return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=32768, r=8, p=1, maxmem=64 * 1024 * 1024).hex()
 
 
 def command(*args, check=True):
     return execute("systemctl", *args, check=check, capture=True, timeout=95)
+
+
+def configured(config):
+    return config.get("auth_version") == AUTH_VERSION
+
+
+def prompt_password():
+    password = getpass("Shared picker password (12-128 characters): ")
+    if not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
+        raise ValueError("Use a strong password of 12 to 128 characters.")
+    if password != getpass("Confirm shared picker password: "):
+        raise ValueError("Passwords do not match.")
+    return password
+
+
+def password_config(address, password):
+    salt = secrets.token_hex(16)
+    return dict(address=address, auth_version=AUTH_VERSION, salt=salt,
+                password=password_hash(password, salt), sessions={})
+
+
+def print_url(state):
+    print(f"Shared picker: https://{state['endpoint']}/picker/")
+
+
+def set_password():
+    try:
+        address = settings()["address"]
+    except FileNotFoundError as error:
+        raise ValueError("Set up the picker first with sudo mvg picker-setup.") from error
+    password = prompt_password()
+    with locked(ROOT / "picker.lock"):
+        # Do not carry weak legacy PINs, old invites or device grants forward.
+        save(password_config(address, password))
+    print("Shared password set. All previous browser sessions and pairing links are revoked.")
+    print_url(load_state())
+
+
+def revoke():
+    with locked(ROOT / "picker.lock"):
+        config = settings()
+        config["sessions"] = {}
+        config.pop("invites", None)
+        config.pop("trusted_devices", None)
+        save(config)
 
 
 def setup():
@@ -55,70 +105,17 @@ def setup():
         address = addresses.pop()
         if not ipaddress.IPv4Address(address).is_global:
             raise ValueError("The picker requires a public IPv4 address.")
-        pin = getpass("Admin PIN or password: ")
-        if len(pin) < 4 or len(pin) > 128 or pin != getpass("Confirm admin PIN or password: "):
-            raise ValueError("Enter matching values of 4 to 128 characters.")
-        salt = secrets.token_hex(16)
+        password = prompt_password()
         with locked(ROOT / "picker.lock"):
-            save(dict(address=address, salt=salt, pin=password_hash(pin, salt), invites={}, sessions={}))
+            save(password_config(address, password))
+    elif not configured(settings()):
+        set_password()
     print("Approve the Mysterium catalogue connection in your browser. It only requests location lists.", flush=True)
     with locked(ROOT / "catalog.lock"):
         network.cli(1, "auth", timeout=330, state_slot="catalog")
     command("enable", "--now", "mvg-picker.service", "mvg-picker-catalog.timer")
     command("restart", "mvg-download.service")
-    print_invite("admin", state)
-
-
-def device_admin_enabled(owner):
-    return bool(settings().get("trusted_devices", {}).get(owner))
-
-
-def set_device_admin(owner, enabled):
-    if owner == "admin":
-        raise ValueError("Choose a registered device.")
-    with locked(ROOT / "picker.lock"):
-        config = settings()
-        trusted = config.setdefault("trusted_devices", {})
-        if enabled:
-            # A generation grants PIN-free admin only to newly paired browsers.
-            # Disabling and re-enabling cannot revive historical grants.
-            if owner not in trusted:
-                trusted[owner] = secrets.token_urlsafe(24)
-        else:
-            trusted.pop(owner, None)
-        save(config)
-
-
-def revoke(owner):
-    with locked(ROOT / "picker.lock"):
-        config = settings()
-        for group in ("invites", "sessions"):
-            config[group] = {key: item for key, item in config[group].items()
-                             if item["owner"] != owner}
-        save(config)
-
-
-def print_invite(owner, state):
-    code = secrets.token_urlsafe(24)
-    with locked(ROOT / "picker.lock"):
-        config = settings()
-        now = time.time()
-        config["invites"] = {key: value for key, value in config["invites"].items()
-                             if value["expires"] > now}
-        grant = config.get("trusted_devices", {}).get(owner) if owner != "admin" else None
-        invite = dict(owner=owner, expires=now + 900)
-        if grant:
-            invite["admin_grant"] = grant
-        config["invites"][digest(code)] = invite
-        save(config)
-    url = f"https://{state['endpoint']}/picker/"
-    if owner == "admin":
-        print(f"Admin picker: {url}")
-        print(f"One-time admin pairing code (15 minutes): {code}")
-    else:
-        if grant:
-            print("WARNING: This trusted admin device link grants access to every device without a PIN.")
-        print(f"Private device link (pair within 15 minutes): {url}#pair={code}")
+    print_url(state)
 
 
 def country_entries(listing):
@@ -180,87 +177,70 @@ class Control:
         self.pool = ThreadPoolExecutor(max_workers=2)
 
     def authenticate(self, token, operation, body):
-        now = time.time()
         with locked(ROOT / "picker.lock"):
             config = settings()
-            if operation == "pair":
-                code = body.get("code")
-                if not isinstance(code, str) or not TOKEN.fullmatch(code):
-                    raise PermissionError("Invalid or expired pairing code.")
-                invite = config["invites"].get(digest(code))
-                if not invite or invite["expires"] <= now:
-                    raise PermissionError("Invalid or expired pairing code.")
-                if body.get("admin_only") is True and invite["owner"] != "admin":
-                    raise PermissionError("Use the admin pairing code generated by sudo mvg picker-admin.")
-                del config["invites"][digest(code)]
-                # Each invite is one-time, but every browser gets its own session.
-                # Rotate only the cookie being replaced, never other browsers.
-                old_key = digest(token) if isinstance(token, str) and TOKEN.fullmatch(token) else None
-                config["sessions"] = {key: item for key, item in config["sessions"].items()
-                                      if item["expires"] > now and key != old_key}
-                token = secrets.token_urlsafe(24)
-                session = dict(owner=invite["owner"], expires=now + SESSION_AGE)
-                if invite.get("admin_grant"):
-                    session["admin_grant"] = invite["admin_grant"]
-                config["sessions"][digest(token)] = session
-                save(config)
-                return invite["owner"], False, token, False
-            if not isinstance(token, str) or not TOKEN.fullmatch(token):
-                raise PermissionError("Pair this browser first.")
-            session = config["sessions"].get(digest(token))
-            if not session or session["expires"] <= now:
-                raise PermissionError("Pair this browser first.")
-            owner = session["owner"]
-            grant = config.get("trusted_devices", {}).get(owner)
-            trusted = bool(owner != "admin" and grant and session.get("admin_grant") == grant)
-            if operation == "admin" and not trusted:
-                if owner != "admin":
-                    raise PermissionError("Pair the admin browser from the VPS first.")
-                if now < config.get("pin_retry", 0):
-                    raise PermissionError("Too many PIN attempts. Try again in five minutes.")
-                if not isinstance(body.get("pin"), str) or len(body["pin"]) > 128:
-                    raise PermissionError("Invalid admin PIN.")
-                if not hmac.compare_digest(password_hash(body["pin"], config["salt"]), config["pin"]):
-                    attempts = config.get("pin_attempts", 0) + 1
-                    config["pin_attempts"] = attempts % 5
-                    if attempts >= 5:
-                        config["pin_retry"] = now + 300
+            # Old PINs may be only four digits and old sessions have a
+            # different permission model. Fail closed until the VPS owner
+            # chooses a shared password. Never auto-promote legacy sessions.
+            if not configured(config):
+                raise PermissionError("Set the shared password on the VPS with sudo mvg picker-password.")
+            now = time.time()
+            key = digest(token) if isinstance(token, str) and TOKEN.fullmatch(token) else None
+            sessions = config["sessions"]
+            if operation == "login":
+                password = body.get("password")
+                if now < config.get("login_retry", 0):
+                    raise PermissionError("Too many login attempts. Try again in five minutes.")
+                if not isinstance(password, str) or not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
+                    raise PermissionError("Invalid picker password.")
+                try:
+                    candidate = password_hash(password, config["salt"])
+                except UnicodeError:
+                    raise PermissionError("Invalid picker password.") from None
+                if not hmac.compare_digest(candidate, config["password"]):
+                    attempts = config.get("login_attempts", 0) + 1
+                    config["login_attempts"] = attempts % LOGIN_ATTEMPTS
+                    if attempts >= LOGIN_ATTEMPTS:
+                        config["login_retry"] = now + LOGIN_RETRY
                     save(config)
-                    raise PermissionError("Invalid admin PIN.")
-                session["admin_until"] = now + 900
-                config["pin_attempts"] = 0
+                    raise PermissionError("Invalid picker password.")
+                config.pop("login_attempts", None)
+                config.pop("login_retry", None)
+                config["sessions"] = {k: item for k, item in sessions.items()
+                                      if item["expires"] > now and k != key}
+                token = secrets.token_urlsafe(24)
+                config["sessions"][digest(token)] = {"expires": now + SESSION_AGE}
                 save(config)
-            elevated = trusted or (owner == "admin" and session.get("admin_until", 0) > now)
-            return owner, elevated, None, owner == "admin" or trusted
+                return token
+            if operation == "logout":
+                if key in sessions:
+                    del sessions[key]
+                    save(config)
+                return ""
+            session = sessions.get(key)
+            if not session or session["expires"] <= now:
+                raise PermissionError("Sign in with the shared picker password.")
+            return None
 
     def handle(self, operation, token, body):
-        owner, elevated, new_token, admin_paired = self.authenticate(token, operation, body)
-        if new_token:
-            return {"token": new_token}
-        if operation == "admin":
-            return {"admin": elevated}
+        if operation not in {"login", "logout", "devices", "locations", "connect", "disconnect"}:
+            raise ValueError("Unknown picker action.")
+        replacement = self.authenticate(token, operation, body)
+        if replacement is not None:
+            return {"token": replacement}
         state = load_state()
-        slots = paired_slots(state)
-        if owner != "admin" and owner not in slots:
-            elevated = admin_paired = False
-        if elevated:
-            authorized = slots
-        else:
-            authorized = {owner: slots[owner]} if owner in slots else {}
+        authorized = paired_slots(state)
         if operation == "devices":
             devices = [self.device(state, device, slot) for device, slot in authorized.items()]
-            if elevated:
-                devices.extend({"id": device, "name": name, "needs_setup": True}
-                               for device, name in state["clients"].items() if device not in slots)
-            return {"admin": elevated, "admin_paired": admin_paired, "devices": devices}
-        if not authorized:
-            raise PermissionError("Unlock Admin or pair a device first.")
+            devices.extend({"id": device, "name": name, "needs_setup": True}
+                           for device, name in state["clients"].items() if device not in authorized)
+            return {"devices": devices}
         if operation == "locations":
             return catalog(body.get("type", IP_TYPE), body.get("country", ""))
         if operation in ("connect", "disconnect"):
             device = body.get("device")
             if not isinstance(device, str) or device not in authorized:
-                raise PermissionError("This browser cannot control that device.")
+                raise ValueError("Choose a registered picker device.")
             if operation == "connect" and body.get("type", IP_TYPE) != IP_TYPE:
                 raise ValueError("Only residential exits are supported.")
             slot = authorized[device]

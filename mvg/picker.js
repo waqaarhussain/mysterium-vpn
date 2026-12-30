@@ -7,9 +7,10 @@ const nameObserver = typeof ResizeObserver === 'function'
 const names = new Intl.DisplayNames(['en-GB'], {type: 'region'});
 const countryName = country => names.of(country) || country;
 const countryCollator = new Intl.Collator('en-GB', {sensitivity: 'base'});
-let polling = false;
-let adminOpen = false;
-let adminPaired = false;
+let polling = null;
+let authBusy = false;
+let signedIn = false;
+let authGeneration = 0;
 
 async function api(operation, payload = {}) {
   const response = await fetch('/picker/api/' + operation, {
@@ -21,14 +22,23 @@ async function api(operation, payload = {}) {
 }
 
 function show(id) {
-  for (const page of ['pair', 'unlock', 'dashboard']) byId(page).hidden = id !== page;
+  for (const page of ['login', 'dashboard']) byId(page).hidden = id !== page;
 }
 
-function showAdmin() {
-  byId('admin-pair-form').hidden = adminPaired;
-  byId('admin-form').hidden = !adminPaired;
-  byId('admin-button').textContent = 'Back';
-  show('unlock');
+function clearCards() {
+  for (const card of cards.values()) {
+    if (nameObserver) nameObserver.unobserve(card.querySelector('h2'));
+    card.remove();
+  }
+  cards.clear();
+}
+
+function showLogin(message = '') {
+  signedIn = false;
+  clearCards();
+  byId('logout-button').hidden = true;
+  show('login');
+  byId('notice').textContent = message;
 }
 
 function choices(select, values, current) {
@@ -153,15 +163,15 @@ function render(device) {
 }
 
 async function update() {
-  if (polling || adminOpen) return;
-  polling = true;
+  const generation = authGeneration;
+  if (polling === generation || authBusy) return;
+  polling = generation;
   try {
     const data = await api('devices');
-    adminPaired = Boolean(data.admin_paired);
-    if (!adminOpen) {
-      byId('admin-button').hidden = Boolean(data.admin);
-      byId('admin-button').textContent = 'Admin';
-    }
+    // An earlier poll must not restore a dashboard after logout or login.
+    if (generation !== authGeneration) return;
+    signedIn = true;
+    byId('logout-button').hidden = false;
     for (const [id, card] of cards) {
       if (!data.devices.some(device => device.id === id)) {
         if (nameObserver) nameObserver.unobserve(card.querySelector('h2'));
@@ -169,86 +179,69 @@ async function update() {
         cards.delete(id);
       }
     }
-    const summary = data.admin || data.devices.length
-      ? data.devices.length + (data.devices.length === 1 ? ' device' : ' devices')
-      : 'Use Admin to manage devices from this browser.';
-    byId('summary').textContent = summary;
+    byId('summary').textContent = data.devices.length + (data.devices.length === 1 ? ' device' : ' devices');
     byId('dashboard-header').hidden = false;
-    if (!adminOpen) show('dashboard');
+    show('dashboard');
     for (const device of data.devices) render(device);
-    if (!adminOpen) byId('notice').textContent = '';
+    byId('notice').textContent = '';
     return true;
   } catch (error) {
+    if (generation !== authGeneration) return;
     if (error.status === 403) {
-      adminPaired = false;
-      if (!adminOpen) {
-        byId('admin-button').hidden = false;
-        byId('admin-button').textContent = 'Admin';
-        show('pair');
-      }
-    } else if (!adminOpen) byId('notice').textContent = error.message;
+      showLogin(error.message === 'Sign in with the shared picker password.' ? '' : error.message);
+    } else {
+      byId('notice').textContent = error.message;
+    }
   } finally {
-    polling = false;
+    if (polling === generation) polling = null;
   }
 }
 
-byId('admin-button').addEventListener('click', () => {
-  adminOpen = !adminOpen;
-  byId('notice').textContent = '';
-  if (adminOpen) showAdmin();
-  else {
-    byId('admin-button').textContent = 'Admin';
-    update();
-  }
-});
-
-byId('admin-pair-form').addEventListener('submit', async event => {
+byId('login-form').addEventListener('submit', async event => {
   event.preventDefault();
+  if (authBusy) return;
+  authBusy = true;
+  authGeneration++;
   const form = event.currentTarget;
   const submit = form.querySelector('button');
   submit.disabled = true;
+  byId('notice').textContent = '';
   try {
-    await api('pair', {...Object.fromEntries(new FormData(form)), admin_only: true});
+    await api('login', Object.fromEntries(new FormData(form)));
     form.reset();
-    adminPaired = true;
-    showAdmin();
-    byId('notice').textContent = 'Browser paired. Enter your admin PIN.';
+    signedIn = true;
   } catch (error) {
-    byId('notice').textContent = error.message;
+    showLogin(error.message);
   } finally {
+    authBusy = false;
     submit.disabled = false;
+  }
+  if (signedIn) await update();
+});
+
+byId('logout-button').addEventListener('click', async () => {
+  if (authBusy) return;
+  authBusy = true;
+  authGeneration++;
+  const button = byId('logout-button');
+  button.disabled = true;
+  try {
+    await api('logout');
+    showLogin();
+  } catch (error) {
+    if (error.status === 403) showLogin(error.message);
+    else byId('notice').textContent = error.message;
+  } finally {
+    authBusy = false;
+    button.disabled = false;
   }
 });
 
-for (const [formId, operation] of [['pair-form', 'pair'], ['admin-form', 'admin']]) {
-  byId(formId).addEventListener('submit', async event => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    try {
-      await api(operation, Object.fromEntries(new FormData(form)));
-      form.reset();
-      adminOpen = false;
-      await update();
-    } catch (error) {
-      if (operation === 'admin' && error.status === 403 && /pair/i.test(error.message)) {
-        adminPaired = false;
-        showAdmin();
-      }
-      byId('notice').textContent = error.message;
-    }
-  });
-}
 async function launch() {
-  const invite = /^#pair=([A-Za-z0-9_-]{32})$/.exec(window.location.hash);
-  if (invite) {
+  // Discard obsolete pairing tokens from bookmarked URLs; never redeem them.
+  if (window.location.hash.startsWith('#pair=')) {
     history.replaceState(null, '', window.location.pathname + window.location.search);
-    try {
-      await api('pair', {code: invite[1]});
-    } catch (error) {
-      if (!await update()) byId('notice').textContent = error.message;
-      return;
-    }
   }
   await update();
 }
-launch().then(() => setInterval(update, 4500));
+launch().then(() => setInterval(() => { if (signedIn) update(); }, 4500));

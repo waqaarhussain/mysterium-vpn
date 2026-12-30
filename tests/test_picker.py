@@ -28,146 +28,141 @@ class PickerTests(unittest.TestCase):
                                     "2": {"owner": "3", "type": "residential", "country": "CA", "city": ""}}}
         self.control = picker.Control()
         self.addCleanup(self.control.pool.shutdown)
-        self.tokens = {}
-        config = dict(address="192.0.2.1", salt="ab" * 16, invites={}, sessions={})
-        config["pin"] = picker.password_hash("test-pin", config["salt"])
-        for index, owner in enumerate(("2", "3", "admin")):
-            code = str(index) * 32
-            config["invites"][picker.digest(code)] = {"owner": owner, "expires": 9e9}
-            self.tokens[owner] = code
-        picker.save(config)
+        self.password = "test-shared-password"
+        picker.save(picker.password_config("192.0.2.1", self.password))
 
-    def pair(self, owner):
-        return self.control.handle("pair", None, {"code": self.tokens[owner]})["token"]
+    def login(self, token=None, password=None):
+        return self.control.handle("login", token, {
+            "password": self.password if password is None else password})["token"]
 
-    def test_one_time_pairing_and_device_access(self):
-        one = self.pair("2")
-        two = self.pair("3")
-        with self.assertRaises(PermissionError):
-            self.pair("2")
+    def test_password_only_login_and_new_devices_appear_in_existing_browser(self):
         with patch.object(picker, "load_state", return_value=self.state), patch.object(
             picker, "command", return_value=SimpleNamespace(returncode=1)
         ):
-            devices = self.control.handle("devices", one, {})["devices"]
-            self.assertEqual([item["name"] for item in devices], ["iPhone"])
-            self.assertEqual([item["name"] for item in self.control.handle("devices", two, {})["devices"]], ["iPad"])
+            for operation, body in (("devices", {}), ("locations", {}),
+                                    ("connect", {"device": "2"}), ("disconnect", {"device": "2"})):
+                with self.assertRaises(PermissionError):
+                    self.control.handle(operation, None, body)
             with self.assertRaises(PermissionError):
-                self.control.handle("disconnect", one, {"device": "3"})
-            with self.assertRaises(PermissionError):
-                self.control.handle("admin", one, {"pin": "test-pin"})
+                self.login(password="not-the-password")
+            token = self.login()
+            self.assertEqual([d["name"] for d in self.control.handle("devices", token, {})["devices"]],
+                             ["iPhone", "iPad"])
+            self.state["clients"]["4"] = "Living Room"
+            self.assertTrue(self.control.handle("devices", token, {})["devices"][-1]["needs_setup"])
+            self.state["locations"]["3"] = {"owner": "4", "type": "residential", "country": "GB", "city": ""}
+            self.assertEqual([d["name"] for d in self.control.handle("devices", token, {})["devices"]],
+                             ["iPhone", "iPad", "Living Room"])
+            with self.assertRaises(ValueError):
+                self.control.handle("disconnect", token, {"device": "unknown"})
 
-    def test_unique_device_links_are_bound_to_the_named_slot(self):
-        links = []
-        for device in ("2", "3"):
-            output = io.StringIO()
-            with contextlib.redirect_stdout(output):
-                picker.print_invite(device, self.state)
-            self.assertIn("https://vpn.example.test/picker/#pair=", output.getvalue())
-            links.append(output.getvalue().split("#pair=", 1)[1].strip())
-        self.assertNotEqual(*links)
-        sessions = [self.control.handle("pair", None, {"code": code})["token"] for code in links]
-        for session, owner in zip(sessions, ("2", "3")):
-            self.assertEqual(self.control.authenticate(session, "devices", {})[0], owner)
-
-    def invite(self, owner):
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            picker.print_invite(owner, self.state)
-        line = output.getvalue().splitlines()[-1]
-        return line.split("#pair=", 1)[1] if owner != "admin" else line.split(": ", 1)[1]
-
-    def redeem(self, code, **body):
-        return self.control.handle("pair", None, {"code": code, **body})["token"]
-
-    def test_multiple_links_and_browser_sessions_for_same_device(self):
-        # Issuing a second link must not invalidate the first link or browser.
-        first, second = self.invite("2"), self.invite("2")
-        one, two = self.redeem(first), self.redeem(second)
-        third = self.redeem(self.invite("2"))
+    def test_multiple_browsers_logout_rotation_and_revoke(self):
+        one, two = self.login(), self.login()
+        self.assertNotEqual(one, two)
+        replacement = self.login(token=one)
+        self.assertNotEqual(one, replacement)
         with self.assertRaises(PermissionError):
-            self.redeem(first)
-        for token in (one, two, third):
-            self.assertEqual(self.control.authenticate(token, "devices", {})[:2], ("2", False))
-        picker.revoke("2")
-        for token in (one, two, third):
+            self.control.authenticate(one, "devices", {})
+        self.assertIsNone(self.control.authenticate(two, "devices", {}))
+        self.assertEqual(self.control.handle("logout", two, {}), {"token": ""})
+        with self.assertRaises(PermissionError):
+            self.control.authenticate(two, "devices", {})
+        self.assertIsNone(self.control.authenticate(replacement, "devices", {}))
+        picker.revoke()
+        with self.assertRaises(PermissionError):
+            self.control.authenticate(replacement, "devices", {})
+        self.assertIsNotNone(self.login())
+
+    def test_expired_sessions_and_persisted_hashed_tokens(self):
+        token = self.login()
+        config = picker.settings()
+        self.assertNotIn(self.password, json.dumps(config))
+        self.assertNotIn(token, json.dumps(config))
+        self.assertIn(picker.digest(token), config["sessions"])
+        with patch.object(picker.time, "time", return_value=config["sessions"][picker.digest(token)]["expires"] + 1):
             with self.assertRaises(PermissionError):
                 self.control.authenticate(token, "devices", {})
 
-    def test_multiple_pin_admin_browsers_unlock_independently(self):
-        one, two = self.redeem(self.invite("admin"), admin_only=True), self.redeem(self.invite("admin"), admin_only=True)
-        with patch.object(picker, "load_state", return_value=self.state), patch.object(
-            picker, "command", return_value=SimpleNamespace(returncode=1)
+    def test_legacy_pairing_and_pin_fail_closed_until_vps_password_reset(self):
+        legacy_token = "a" * 32
+        old = {"address": "192.0.2.1", "salt": "ab" * 16,
+               "pin": "legacy-pin-hash", "invites": {picker.digest("b" * 32): {"owner": "admin", "expires": 9e9}},
+               "sessions": {picker.digest(legacy_token): {"owner": "2", "admin_grant": "trusted", "expires": 9e9}},
+               "trusted_devices": {"2": "trusted"}}
+        picker.save(old)
+        with self.assertRaisesRegex(PermissionError, "picker-password"):
+            self.control.handle("devices", legacy_token, {})
+        with self.assertRaisesRegex(PermissionError, "picker-password"):
+            self.login()
+        with self.assertRaises(ValueError):
+            self.control.handle("pair", None, {"code": "b" * 32})
+        with self.assertRaises(ValueError):
+            self.control.handle("admin", legacy_token, {"pin": "1234"})
+        with patch.object(picker, "getpass", side_effect=[self.password, self.password]), patch.object(
+            picker, "load_state", return_value=self.state
         ):
-            locked = self.control.handle("devices", two, {})
-            self.assertTrue(locked["admin_paired"])
-            self.assertFalse(locked["admin"])
-            self.control.handle("admin", one, {"pin": "test-pin"})
-            self.assertTrue(self.control.handle("devices", one, {})["admin"])
-            self.assertFalse(self.control.handle("devices", two, {})["admin"])
-            self.control.handle("admin", two, {"pin": "test-pin"})
-            for token in (one, two):
-                self.assertEqual(len(self.control.handle("devices", token, {})["devices"]), 2)
-
-    def test_trusted_admin_device_requires_new_server_issued_link_and_downgrades(self):
-        old = self.pair("2")
-        normal = self.pair("3")
-        picker.set_device_admin("2", True)
-        first, other = self.redeem(self.invite("2")), self.redeem(self.invite("2"))
-        unused = self.invite("2")
-        with patch.object(picker, "load_state", return_value=self.state), patch.object(
-            picker, "command", return_value=SimpleNamespace(returncode=1)
-        ):
-            def current(token):
-                return self.control.handle("devices", token, {})
-            for token in (first, other):
-                data = current(token)
-                self.assertTrue(data["admin"])
-                self.assertEqual([item["name"] for item in data["devices"]], ["iPhone", "iPad"])
-                self.assertTrue(self.control.handle("admin", token, {})["admin"])
-            self.assertEqual(len(current(old)["devices"]), 1)
-            self.assertFalse(current(old)["admin"])
-            self.assertEqual([item["name"] for item in current(normal)["devices"]], ["iPad"])
-            with self.assertRaises(PermissionError):
-                self.control.handle("disconnect", normal, {"device": "2"})
-            picker.set_device_admin("2", False)
-            self.assertFalse(current(first)["admin"])
-            self.assertEqual([d["name"] for d in current(other)["devices"]], ["iPhone"])
-            picker.set_device_admin("2", True)
-            self.assertFalse(current(first)["admin"])
-            self.assertFalse(current(self.redeem(unused))["admin"])
-            self.assertTrue(current(self.redeem(self.invite("2")))["admin"])
-
-    def test_admin_pairing_form_rejects_non_admin_code_without_consuming_it(self):
-        code = self.invite("2")
+            picker.set_password()
+        config = picker.settings()
+        self.assertEqual(config["address"], old["address"])
+        for key in ("pin", "invites", "trusted_devices"):
+            self.assertNotIn(key, config)
         with self.assertRaises(PermissionError):
-            self.redeem(code, admin_only=True)
-        # A browser cannot create an admin by supplying an extra JSON property.
-        token = self.redeem(code, admin_grant="forged", admin=True)
-        self.assertEqual(self.control.authenticate(token, "devices", {})[:2], ("2", False))
+            self.control.handle("devices", legacy_token, {})
+        self.assertIsNotNone(self.login())
+
+    def test_password_reset_requires_matching_strong_password_and_revokes_sessions(self):
+        token = self.login()
+        with patch.object(picker, "getpass", return_value="1234"):
+            with self.assertRaisesRegex(ValueError, "12 to 128"):
+                picker.set_password()
+        with patch.object(picker, "getpass", side_effect=["new-long-password", "different-password"]):
+            with self.assertRaisesRegex(ValueError, "do not match"):
+                picker.set_password()
+        self.assertIsNone(self.control.authenticate(token, "devices", {}))
+        with patch.object(picker, "getpass", return_value="new-long-password"), patch.object(
+            picker, "load_state", return_value=self.state
+        ):
+            picker.set_password()
+        with self.assertRaises(PermissionError):
+            self.control.authenticate(token, "devices", {})
+        with self.assertRaises(PermissionError):
+            self.login()
+        self.assertTrue(self.login(password="new-long-password"))
+
+    def test_login_rate_limit_is_persistent_and_does_not_block_existing_sessions(self):
+        token = self.login()
+        for _ in range(picker.LOGIN_ATTEMPTS):
+            with self.assertRaisesRegex(PermissionError, "Invalid"):
+                self.login(password="not-the-password")
+        self.assertIsNone(self.control.authenticate(token, "devices", {}))
+        with self.assertRaisesRegex(PermissionError, "Too many"):
+            self.login()
+        with patch.object(picker.time, "time", return_value=picker.settings()["login_retry"] + 1):
+            self.assertTrue(self.login())
+        self.assertNotIn("login_retry", picker.settings())
 
     def test_new_device_only_prompts_for_name_and_reuses_an_existing_profile(self):
         target = {"type": "residential", "country": "GB", "city": ""}
         profile = self.path / "4" / "wireguard.conf"
         profile.parent.mkdir()
         profile.write_text("[Interface]\nPrivateKey = test\n")
-        with patch("builtins.input", side_effect=["Living room", "y", "Living room", ""]) as prompt, patch.object(
+        with patch("builtins.input", side_effect=["Living room", "Living room"]) as prompt, patch.object(
             main, "initial_device_target", return_value=target
         ) as authorize, patch.object(main.profiles, "pair_dir", return_value=profile.parent), patch.object(
             main.profiles, "sync_profiles"
         ), patch.object(main, "save_state") as save, patch.object(main, "execute") as qr, patch.object(
-            picker, "print_invite"
-        ) as invite:
+            picker, "print_url"
+        ) as url:
             main.new_device(self.state)
             main.new_device(self.state)
-            self.assertEqual(prompt.call_count, 4)
-            self.assertTrue(picker.device_admin_enabled("4"))
+            self.assertEqual(prompt.call_count, 2)
             self.assertEqual(self.state["clients"]["4"], "Living room")
             self.assertEqual(self.state["locations"]["3"]["owner"], "4")
             authorize.assert_called_once_with(3)
             save.assert_called_once()
             self.assertEqual(qr.call_args.args[:3], ("qrencode", "-t", "UTF8"))
             self.assertEqual(qr.call_args.kwargs["data"], "[Interface]\nPrivateKey=test\n")
-            self.assertEqual([call.args[0] for call in invite.call_args_list], ["4", "4"])
+            self.assertEqual(url.call_count, 2)
 
     def test_appletv_registration_prints_direct_profile_link_no_qr_and_reuses_slot(self):
         target = {"type": "residential", "country": "GB", "city": ""}
@@ -194,32 +189,10 @@ class PickerTests(unittest.TestCase):
             self.assertEqual(publish.call_count, 2)
             for call in publish.call_args_list:
                 self.assertEqual(call.args, (directory / "apple.mobileconfig", self.state["endpoint"]))
-            self.assertFalse(picker.device_admin_enabled("4"))
         self.assertIn("Apple TV HTTPS profile install link (valid for 10 minutes): " + url, output.getvalue())
-        self.assertEqual(output.getvalue().count("Private device link"), 2)
+        self.assertEqual(output.getvalue().count("Shared picker: https://vpn.example.test/picker/"), 2)
+        self.assertNotIn("#pair=", output.getvalue())
         self.assertNotIn("WireGuard profile", output.getvalue())
-
-    def test_appletv_cannot_accidentally_repurpose_trusted_admin_identity(self):
-        picker.set_device_admin("2", True)
-        with patch("builtins.input", return_value="iPhone"), patch.object(
-            main, "provision_device"
-        ) as provision:
-            with self.assertRaisesRegex(ValueError, "admin device"):
-                main.new_apple_tv(self.state)
-            provision.assert_not_called()
-        self.assertTrue(picker.device_admin_enabled("2"))
-
-    def test_admin_pairing_and_pin(self):
-        token = self.pair("admin")
-        with patch.object(picker, "load_state", return_value=self.state), patch.object(
-            picker, "command", return_value=SimpleNamespace(returncode=1)
-        ):
-            self.assertEqual(self.control.handle("devices", token, {})["devices"], [])
-            with self.assertRaises(PermissionError):
-                self.control.handle("admin", token, {"pin": "wrong"})
-            self.assertTrue(self.control.handle("admin", token, {"pin": "test-pin"})["admin"])
-            self.assertEqual([item["name"] for item in self.control.handle("devices", token, {})["devices"]],
-                             ["iPhone", "iPad"])
 
     def test_switch_and_disconnect_only_touch_assigned_slot(self):
         def catalog(kind, country="", fresh=False):
@@ -258,7 +231,7 @@ class PickerTests(unittest.TestCase):
                                         timeout=12, state_slot="catalog")
 
     def test_rejects_non_residential_even_for_authorized_device(self):
-        token = self.pair("2")
+        token = self.login()
         with patch.object(picker, "load_state", return_value=self.state), patch.object(
             picker, "command"
         ) as command:
@@ -298,7 +271,7 @@ class PickerTests(unittest.TestCase):
                     self.assertNotIn(b"Mysterium Gateway", html)
                     self.assertNotIn(b"Residential IP only", html)
                     self.assertNotIn(b"VPN location", html)
-                    self.assertIn(b"/picker/app-compact-v5.js", html)
+                    self.assertIn(b"/picker/app-password-v6.js", html)
                     self.assertIn(b"/picker/style-compact-v1.css", html)
                     self.assertNotIn(b"Manage devices", html)
                     self.assertIn(b'<h2 class="device-name">', html)
@@ -306,11 +279,12 @@ class PickerTests(unittest.TestCase):
                     self.assertIn(b'<form class="device-controls">', html)
                     self.assertIn(b'aria-label="Country"', html)
                     self.assertNotIn(b'name="city"', html)
-                    self.assertIn(b'id="admin-pair-form"', html)
-                    self.assertIn(b"sudo mvg picker-admin", html)
+                    self.assertIn(b'id="login-form"', html)
+                    self.assertNotIn(b"Pair this browser", html)
+                    self.assertNotIn(b"admin-pair-form", html)
                     self.assertIn("frame-ancestors 'none'", page.headers["Content-Security-Policy"])
 
-                with urllib.request.urlopen(origin + "/picker/app-compact-v5.js", context=trusted) as asset:
+                with urllib.request.urlopen(origin + "/picker/app-password-v6.js", context=trusted) as asset:
                     self.assertIn(b"countryCollator.compare", asset.read())
                     self.assertEqual(asset.headers["Cache-Control"], "no-store")
 
@@ -328,14 +302,22 @@ class PickerTests(unittest.TestCase):
                     return urllib.request.urlopen(request, context=trusted)
 
                 with self.assertRaises(urllib.error.HTTPError) as rejected:
-                    post("pair", {"code": self.tokens["2"]}, sender="https://outside.example")
+                    post("login", {"password": self.password}, sender="https://outside.example")
                 self.assertEqual(rejected.exception.code, 403)
-                with post("pair", {"code": self.tokens["2"]}) as response:
+                with post("login", {"password": self.password}) as response:
                     self.assertEqual(json.load(response), {})
                     session = response.headers["Set-Cookie"]
                     self.assertIn("HttpOnly; SameSite=Strict", session)
                 with post("devices", {}, cookie=session.split(";")[0]) as response:
-                    self.assertEqual([device["name"] for device in json.load(response)["devices"]], ["iPhone"])
+                    self.assertEqual([device["name"] for device in json.load(response)["devices"]], ["iPhone", "iPad"])
+                with post("logout", {}, cookie=session.split(";")[0]) as response:
+                    self.assertIn("Max-Age=0", response.headers["Set-Cookie"])
+                with self.assertRaises(urllib.error.HTTPError) as rejected:
+                    post("devices", {}, cookie=session.split(";")[0])
+                self.assertEqual(rejected.exception.code, 403)
+                with self.assertRaises(urllib.error.HTTPError) as rejected:
+                    post("pair", {"code": "a" * 32})
+                self.assertEqual(rejected.exception.code, 404)
             finally:
                 web.shutdown()
 
@@ -348,8 +330,8 @@ class PickerTests(unittest.TestCase):
         ):
             threading.Thread(target=backend.serve_forever, daemon=True).start()
             try:
-                url = f"http://127.0.0.1:{backend.server_port}/picker/api/pair"
-                payload = json.dumps({"code": self.tokens["2"]}).encode()
+                url = f"http://127.0.0.1:{backend.server_port}/picker/api/login"
+                payload = json.dumps({"password": self.password}).encode()
                 request = urllib.request.Request(url, data=payload, headers={
                     "Host": "8.8.8.8", "Origin": "https://8.8.8.8",
                     "Content-Type": "application/json",
