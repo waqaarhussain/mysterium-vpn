@@ -22,9 +22,11 @@ from .common import ROOT, RUN, SLOTS, IP_TYPE, execute, load_state, locked, save
 SOCKET = RUN / "picker.sock"
 SESSION_AGE = 90 * 86400
 TOKEN = re.compile(r"[A-Za-z0-9_-]{32}")
-AUTH_VERSION = 2
+AUTH_VERSION = 3
 MIN_PASSWORD = 8
 MAX_PASSWORD = 128
+DEVICE_PASSWORD_LENGTH = 8
+DEVICE_PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
 LOGIN_ATTEMPTS = 5
 LOGIN_RETRY = 300
 
@@ -53,19 +55,69 @@ def configured(config):
     return config.get("auth_version") == AUTH_VERSION
 
 
+def existing_admin_access(state):
+    # Existing devices used the shared administrator password. Keep them
+    # admin-managed without issuing any new credentials or changing profiles.
+    return {owner: {"role": "admin"} for owner in paired_slots(state)
+            if owner in state["clients"]}
+
+
+def auth_settings(state=None):
+    """Read/migrate under picker.lock. Version 2 used one admin password."""
+    config = settings()
+    if config.get("auth_version") == 2:
+        current = state if state is not None else load_state()
+        config["auth_version"] = AUTH_VERSION
+        config["device_access"] = existing_admin_access(current)
+        # Old sessions had no explicit scope. Require one fresh password login.
+        config["sessions"] = {}
+        save(config)
+    return config
+
+
+def require_configured(config):
+    if not configured(config):
+        raise ValueError("Set the shared admin password first with sudo mvg picker-password.")
+
+
 def prompt_password():
-    password = getpass(f"Shared picker password ({MIN_PASSWORD}-{MAX_PASSWORD} characters): ")
+    password = getpass(f"Shared admin picker password ({MIN_PASSWORD}-{MAX_PASSWORD} characters): ")
     if not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
         raise ValueError(f"Use a strong password of {MIN_PASSWORD} to {MAX_PASSWORD} characters.")
-    if password != getpass("Confirm shared picker password: "):
+    if password != getpass("Confirm shared admin picker password: "):
         raise ValueError("Passwords do not match.")
     return password
 
 
-def password_config(address, password):
+def credential(password):
     salt = secrets.token_hex(16)
-    return dict(address=address, auth_version=AUTH_VERSION, salt=salt,
-                password=password_hash(password, salt), sessions={})
+    return {"salt": salt, "password": password_hash(password, salt)}
+
+
+def password_config(address, password, device_access=None):
+    return dict(address=address, auth_version=AUTH_VERSION, **credential(password),
+                device_access=device_access or {}, sessions={})
+
+
+def password_matches(password, stored):
+    return hmac.compare_digest(password_hash(password, stored["salt"]), stored["password"])
+
+
+def device_password_owner(config, password):
+    # Device passwords are generated from this alphabet, so other inputs only
+    # need the admin check. The gateway has at most ten device slots.
+    if len(password) != DEVICE_PASSWORD_LENGTH or any(c not in DEVICE_PASSWORD_ALPHABET for c in password):
+        return None
+    for owner, access in config.get("device_access", {}).items():
+        if access.get("role") == "device" and password_matches(password, access):
+            return owner
+    return None
+
+
+def password_owner(config, password):
+    if password_matches(password, config):
+        return "admin"
+    return device_password_owner(config, password)
 
 
 def print_url(state):
@@ -74,24 +126,78 @@ def print_url(state):
 
 def set_password():
     try:
-        address = settings()["address"]
+        settings()
     except FileNotFoundError as error:
         raise ValueError("Set up the picker first with sudo mvg picker-setup.") from error
     password = prompt_password()
+    state = load_state()
     with locked(ROOT / "picker.lock"):
-        # Do not carry weak legacy PINs, old invites or device grants forward.
-        save(password_config(address, password))
-    print("Shared password set. All previous browser sessions and pairing links are revoked.")
-    print_url(load_state())
+        config = auth_settings(state)
+        if configured(config):
+            if device_password_owner(config, password) is not None:
+                raise ValueError("The admin password must be different from every device password.")
+            access = config["device_access"]
+        else:
+            access = existing_admin_access(state)
+        # Preserve individual device credentials; never carry legacy PINs or
+        # invites forward. Rotating the master password signs out all browsers.
+        save(password_config(config["address"], password, access))
+    print("Shared admin password set. All browser sessions revoked; device passwords are unchanged.")
+    print_url(state)
 
 
 def revoke():
     with locked(ROOT / "picker.lock"):
-        config = settings()
+        config = auth_settings()
         config["sessions"] = {}
         config.pop("invites", None)
         config.pop("trusted_devices", None)
         save(config)
+
+
+def device_role(state, owner):
+    with locked(ROOT / "picker.lock"):
+        try:
+            config = auth_settings(state)
+        except FileNotFoundError as error:
+            raise ValueError("Enable the location picker first with sudo mvg picker-setup.") from error
+        require_configured(config)
+        if owner in paired_slots(state) and owner in state["clients"]:
+            return config["device_access"].get(owner, {}).get("role")
+        return None
+
+
+def configure_device_access(state, owner, admin, reset=False):
+    """Set a role or reset its password locally; return a new secret once."""
+    if owner == "admin" or owner not in paired_slots(state) or owner not in state["clients"]:
+        raise ValueError("Select a registered picker device.")
+    with locked(ROOT / "picker.lock"):
+        config = auth_settings(state)
+        require_configured(config)
+        access = config["device_access"]
+        previous = access.get(owner, {}).get("role")
+        if admin:
+            if previous == "admin":
+                return None
+            access[owner] = {"role": "admin"}
+            password = None
+        else:
+            if previous == "device" and not reset:
+                return None
+            # Check collisions against the admin password and every device,
+            # including the password being replaced, before granting access.
+            for _ in range(32):
+                password = "".join(secrets.choice(DEVICE_PASSWORD_ALPHABET)
+                                   for _ in range(DEVICE_PASSWORD_LENGTH))
+                if password_owner(config, password) is None:
+                    break
+            else:
+                raise ValueError("Unable to generate a unique device password; try again.")
+            access[owner] = {"role": "device", **credential(password)}
+        config["sessions"] = {key: value for key, value in config["sessions"].items()
+                              if value.get("owner") != owner}
+        save(config)
+        return password
 
 
 def setup():
@@ -107,9 +213,12 @@ def setup():
             raise ValueError("The picker requires a public IPv4 address.")
         password = prompt_password()
         with locked(ROOT / "picker.lock"):
-            save(password_config(address, password))
-    elif not configured(settings()):
-        set_password()
+            save(password_config(address, password, existing_admin_access(state)))
+    else:
+        with locked(ROOT / "picker.lock"):
+            config = auth_settings(state)
+        if not configured(config):
+            set_password()
     print("Approve the Mysterium catalogue connection in your browser. It only requests location lists.", flush=True)
     with locked(ROOT / "catalog.lock"):
         network.cli(1, "auth", timeout=330, state_slot="catalog")
@@ -178,12 +287,11 @@ class Control:
 
     def authenticate(self, token, operation, body):
         with locked(ROOT / "picker.lock"):
-            config = settings()
-            # Old PINs may be only four digits and old sessions have a
-            # different permission model. Fail closed until the VPS owner
-            # chooses a shared password. Never auto-promote legacy sessions.
+            config = auth_settings()
+            # Old pairing/PIN formats are never accepted. Existing shared
+            # admin passwords are preserved by the version 2 migration.
             if not configured(config):
-                raise PermissionError("Set the shared password on the VPS with sudo mvg picker-password.")
+                raise PermissionError("Set the shared admin password on the VPS with sudo mvg picker-password.")
             now = time.time()
             key = digest(token) if isinstance(token, str) and TOKEN.fullmatch(token) else None
             sessions = config["sessions"]
@@ -194,10 +302,10 @@ class Control:
                 if not isinstance(password, str) or not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
                     raise PermissionError("Invalid picker password.")
                 try:
-                    candidate = password_hash(password, config["salt"])
+                    owner = password_owner(config, password)
                 except UnicodeError:
                     raise PermissionError("Invalid picker password.") from None
-                if not hmac.compare_digest(candidate, config["password"]):
+                if owner is None:
                     attempts = config.get("login_attempts", 0) + 1
                     config["login_attempts"] = attempts % LOGIN_ATTEMPTS
                     if attempts >= LOGIN_ATTEMPTS:
@@ -209,7 +317,7 @@ class Control:
                 config["sessions"] = {k: item for k, item in sessions.items()
                                       if item["expires"] > now and k != key}
                 token = secrets.token_urlsafe(24)
-                config["sessions"][digest(token)] = {"expires": now + SESSION_AGE}
+                config["sessions"][digest(token)] = {"owner": owner, "expires": now + SESSION_AGE}
                 save(config)
                 return token
             if operation == "logout":
@@ -219,27 +327,41 @@ class Control:
                 return ""
             session = sessions.get(key)
             if not session or session["expires"] <= now:
-                raise PermissionError("Sign in with the shared picker password.")
-            return None
+                raise PermissionError("Sign in with your picker password.")
+            owner = session.get("owner")
+            if owner != "admin" and config["device_access"].get(owner, {}).get("role") != "device":
+                raise PermissionError("Sign in with your picker password.")
+            return owner
 
     def handle(self, operation, token, body):
         if operation not in {"login", "logout", "devices", "locations", "connect", "disconnect"}:
             raise ValueError("Unknown picker action.")
-        replacement = self.authenticate(token, operation, body)
-        if replacement is not None:
-            return {"token": replacement}
+        identity = self.authenticate(token, operation, body)
+        if operation in ("login", "logout"):
+            return {"token": identity}
         state = load_state()
-        authorized = paired_slots(state)
+        slots = {owner: slot for owner, slot in paired_slots(state).items()
+                 if owner in state["clients"]}
+        admin = identity == "admin"
+        if admin:
+            authorized = slots
+        elif identity in slots:
+            authorized = {identity: slots[identity]}
+        else:
+            raise PermissionError("This device is no longer registered. Contact your administrator.")
         if operation == "devices":
             devices = [self.device(state, device, slot) for device, slot in authorized.items()]
-            devices.extend({"id": device, "name": name, "needs_setup": True}
-                           for device, name in state["clients"].items() if device not in authorized)
-            return {"devices": devices}
+            if admin:
+                devices.extend({"id": device, "name": name, "needs_setup": True}
+                               for device, name in state["clients"].items() if device not in authorized)
+            return {"admin": admin, "devices": devices}
         if operation == "locations":
             return catalog(body.get("type", IP_TYPE), body.get("country", ""))
         if operation in ("connect", "disconnect"):
             device = body.get("device")
             if not isinstance(device, str) or device not in authorized:
+                if not admin:
+                    raise PermissionError("This password can only control its assigned device.")
                 raise ValueError("Choose a registered picker device.")
             if operation == "connect" and body.get("type", IP_TYPE) != IP_TYPE:
                 raise ValueError("Only residential exits are supported.")

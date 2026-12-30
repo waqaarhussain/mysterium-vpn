@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b1020">
   <title>VPN Location</title>
   <link rel="stylesheet" href="/picker/style-compact-v1.css">
-  <script src="/picker/app-password-v6.js" defer></script>
+  <script src="/picker/app-device-access-v7.js" defer></script>
 </head>
 <body>
   <main class="shell">
@@ -16,7 +16,7 @@
     </header>
     <section id="login" class="panel">
       <h1>Sign in</h1>
-      <p>Enter the shared picker password.</p>
+      <p>Enter your device password or the shared admin password.</p>
       <form id="login-form" method="post" action="/picker/api/login">
         <label for="password">Password</label>
         <input id="password" name="password" type="password" required maxlength="128" autocomplete="current-password">
