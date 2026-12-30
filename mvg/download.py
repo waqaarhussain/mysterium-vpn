@@ -69,7 +69,8 @@ class Handler(BaseHTTPRequestHandler):
                   "/picker/app-country-v2.js": ("picker.js", "text/javascript"),
                   "/picker/app-country-v3.js": ("picker.js", "text/javascript"),
                   "/picker/app-pairing-v4.js": ("picker.js", "text/javascript"),
-                  "/picker/app-compact-v5.js": ("picker.js", "text/javascript")}
+                  "/picker/app-compact-v5.js": ("picker.js", "text/javascript"),
+                  "/picker/app-password-v6.js": ("picker.js", "text/javascript")}
         if self.path == "/picker":
             self.send_response(303)
             self.send_header("Location", "/picker/")
@@ -91,23 +92,23 @@ class Handler(BaseHTTPRequestHandler):
                          "default-src 'none'; script-src 'self'; style-src 'self'; "
                          "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
         if token is not None:
-            self.send_header("Set-Cookie", f"__Secure-mvg_picker={token}; Max-Age={SESSION_AGE}; "
+            self.send_header("Set-Cookie", f"__Secure-mvg_picker={token}; Max-Age={SESSION_AGE if token else 0}; "
                              "Path=/picker/; Secure; HttpOnly; SameSite=Strict")
         self.end_headers()
         self.wfile.write(data)
 
     def do_POST(self):
         operation = self.path.removeprefix("/picker/api/")
-        if not self.path.startswith("/picker/api/") or operation not in {
-            "pair", "admin", "devices", "locations", "connect", "disconnect"
-        }:
-            self.send_error(404)
-            return
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 2048 or self.headers.get_content_type() != "application/json":
                 raise ValueError
             raw = self.rfile.read(size)
+            if not self.path.startswith("/picker/api/") or operation not in {
+                "login", "logout", "devices", "locations", "connect", "disconnect"
+            }:
+                self.send_picker(404, b'{"error":"Unknown picker action."}')
+                return
             if self.headers.get("Origin") != "https://" + self.headers.get("Host", ""):
                 self.send_picker(403, b'{"error":"Open the picker directly in your browser."}')
                 return

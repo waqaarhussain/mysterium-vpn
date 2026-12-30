@@ -23,9 +23,8 @@ assert.equal(select.values[3].disabled, true);
 assert.equal(select.value, 'CA');
 assert.ok(!fs.readFileSync('mvg/picker.html','utf8').includes('name="city"'));
 
-// Exercise the real admin panel flow starting from an already paired
-// ordinary device, then pairing and unlocking from that same browser.
-async function testAdminPanel() {
+// Exercise password login, a failed attempt, and logout through the actual UI.
+async function testPasswordPanel() {
   const elements = new Map();
   const getElementById = id => {
     if (!elements.has(id)) elements.set(id, {
@@ -36,8 +35,9 @@ async function testAdminPanel() {
     });
     return elements.get(id);
   };
-  let adminPaired = false, adminUnlocked = false;
+  let signedIn = false;
   const calls = [];
+  const response = (ok, data) => ({ok, status: ok ? 200 : 403, json: async () => data});
   const ctx = vm.createContext({
     document: {getElementById}, window: {location: {hash: ''}},
     Intl, Map, Set, Option, FormData: function(form) { return Object.entries(form.fields); },
@@ -45,39 +45,37 @@ async function testAdminPanel() {
       const op = path.split('/').at(-1);
       const body = JSON.parse(opts.body);
       calls.push([op, body]);
-      let data = {};
-      if (op === 'devices') data = {admin: adminUnlocked, admin_paired: adminPaired, devices: []};
-      if (op === 'pair') {
-        assert.equal(body.admin_only, true);
-        assert.equal(body.code, 'admin-code');
-        adminPaired = true;
+      if (op === 'devices') return signedIn
+        ? response(true, {devices: []}) : response(false, {error: 'Sign in with the shared picker password.'});
+      if (op === 'login') {
+        if (body.password !== 'shared-password') return response(false, {error: 'Invalid picker password.'});
+        signedIn = true;
       }
-      if (op === 'admin') {
-        assert.ok(adminPaired);
-        assert.equal(body.pin, '1234');
-        adminUnlocked = true;
-      }
-      return {ok: true, json: async () => data};
+      if (op === 'logout') signedIn = false;
+      return response(true, {});
     }
   });
   vm.runInContext(source.slice(0, source.lastIndexOf('launch().then(')), ctx);
   await vm.runInContext('update()', ctx);
-  getElementById('admin-button').handlers.click();
-  assert.equal(getElementById('admin-pair-form').hidden, false);
-  assert.equal(getElementById('admin-form').hidden, true);
-  const pairing = getElementById('admin-pair-form');
-  pairing.fields = {code: 'admin-code'};
-  await pairing.handlers.submit({preventDefault() {}, currentTarget: pairing});
-  assert.equal(getElementById('admin-pair-form').hidden, true);
-  assert.equal(getElementById('admin-form').hidden, false);
-  const pin = getElementById('admin-form');
-  pin.fields = {pin: '1234'};
-  await pin.handlers.submit({preventDefault() {}, currentTarget: pin});
+  assert.equal(getElementById('login').hidden, false);
+  assert.equal(getElementById('dashboard').hidden, true);
+  const form = getElementById('login-form');
+  form.fields = {password: 'wrong-password'};
+  await form.handlers.submit({preventDefault() {}, currentTarget: form});
+  assert.equal(getElementById('notice').textContent, 'Invalid picker password.');
+  form.fields = {password: 'shared-password'};
+  await form.handlers.submit({preventDefault() {}, currentTarget: form});
   assert.equal(getElementById('dashboard').hidden, false);
-  assert.equal(getElementById('admin-button').hidden, true);
-  assert.deepEqual(calls.map(([op]) => op), ['devices','pair','admin','devices']);
+  assert.equal(getElementById('login').hidden, true);
+  assert.equal(getElementById('logout-button').hidden, false);
+  assert.deepEqual(form.fields, {});
+  await getElementById('logout-button').handlers.click();
+  assert.equal(getElementById('login').hidden, false);
+  assert.equal(getElementById('dashboard').hidden, true);
+  assert.equal(getElementById('logout-button').hidden, true);
+  assert.deepEqual(calls.map(([op]) => op), ['devices','login','login','devices','logout']);
 }
-testAdminPanel().catch(error => {console.error(error); process.exitCode = 1;});
+testPasswordPanel().catch(error => {console.error(error); process.exitCode = 1;});
 
 
 async function testCompactCards() {
@@ -102,7 +100,7 @@ async function testCompactCards() {
   const ctx = vm.createContext({document: {getElementById: node}, window: {location: {hash: ''}},
     Intl, Map, Set, Option, getComputedStyle: () => ({fontSize: '17px'}),
     fetch: async () => ({ok: true, json: async () =>
-      ({admin: true, admin_paired: true, devices: [device]})})});
+      ({devices: [device]})})});
   vm.runInContext(source.slice(0, source.lastIndexOf('launch().then(')), ctx);
   ctx.testCard = card;
   vm.runInContext("cards.set('2', testCard)", ctx);
