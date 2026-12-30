@@ -2,6 +2,7 @@ import contextlib
 import io
 import ipaddress
 import json
+import re
 import ssl
 import tempfile
 import threading
@@ -63,11 +64,11 @@ class PickerTests(unittest.TestCase):
         self.assertNotEqual(one, replacement)
         with self.assertRaises(PermissionError):
             self.control.authenticate(one, "devices", {})
-        self.assertIsNone(self.control.authenticate(two, "devices", {}))
+        self.assertEqual(self.control.authenticate(two, "devices", {}), "admin")
         self.assertEqual(self.control.handle("logout", two, {}), {"token": ""})
         with self.assertRaises(PermissionError):
             self.control.authenticate(two, "devices", {})
-        self.assertIsNone(self.control.authenticate(replacement, "devices", {}))
+        self.assertEqual(self.control.authenticate(replacement, "devices", {}), "admin")
         picker.revoke()
         with self.assertRaises(PermissionError):
             self.control.authenticate(replacement, "devices", {})
@@ -118,7 +119,7 @@ class PickerTests(unittest.TestCase):
         with patch.object(picker, "getpass", side_effect=["new-long-password", "different-password"]):
             with self.assertRaisesRegex(ValueError, "do not match"):
                 picker.set_password()
-        self.assertIsNone(self.control.authenticate(token, "devices", {}))
+        self.assertEqual(self.control.authenticate(token, "devices", {}), "admin")
         with patch.object(picker, "getpass", return_value="A!bC7$xy"), patch.object(
             picker, "load_state", return_value=self.state
         ):
@@ -134,19 +135,189 @@ class PickerTests(unittest.TestCase):
         for _ in range(picker.LOGIN_ATTEMPTS):
             with self.assertRaisesRegex(PermissionError, "Invalid"):
                 self.login(password="not-the-password")
-        self.assertIsNone(self.control.authenticate(token, "devices", {}))
+        self.assertEqual(self.control.authenticate(token, "devices", {}), "admin")
         with self.assertRaisesRegex(PermissionError, "Too many"):
             self.login()
         with patch.object(picker.time, "time", return_value=picker.settings()["login_retry"] + 1):
             self.assertTrue(self.login())
         self.assertNotIn("login_retry", picker.settings())
 
-    def test_new_device_only_prompts_for_name_and_reuses_an_existing_profile(self):
+    def test_shared_password_migration_preserves_existing_admin_devices_and_profile_state(self):
+        old_session = "a" * 32
+        config = picker.settings()
+        config["auth_version"] = 2
+        config.pop("device_access")
+        config["sessions"] = {picker.digest(old_session): {"expires": 9e9}}
+        old_password_hash, old_salt = config["password"], config["salt"]
+        old_state = json.dumps(self.state)
+        picker.save(config)
+        with patch.object(picker, "load_state", return_value=self.state), patch.object(
+            picker, "command", return_value=SimpleNamespace(returncode=1)
+        ):
+            with self.assertRaises(PermissionError):
+                self.control.handle("devices", old_session, {})
+            config = picker.settings()
+            self.assertEqual(config["auth_version"], 3)
+            self.assertEqual(config["password"], old_password_hash)
+            self.assertEqual(config["salt"], old_salt)
+            self.assertEqual(config["device_access"], {"2": {"role": "admin"}, "3": {"role": "admin"}})
+            self.assertEqual(picker.device_role(self.state, "2"), "admin")
+            admin = self.login()
+            response = self.control.handle("devices", admin, {})
+            self.assertTrue(response["admin"])
+            self.assertEqual([device["id"] for device in response["devices"]], ["2", "3"])
+        self.assertEqual(json.dumps(self.state), old_state)
+
+    def test_device_password_only_controls_assigned_slot_even_with_forged_fields(self):
+        first = picker.configure_device_access(self.state, "2", admin=False)
+        second = picker.configure_device_access(self.state, "3", admin=False)
+        self.assertEqual(len(first), 8)
+        self.assertEqual(len(second), 8)
+        self.assertNotEqual(first, second)
+        stored = json.dumps(picker.settings())
+        self.assertNotIn(first, stored)
+        self.assertNotIn(second, stored)
+        self.state["clients"]["4"] = "Not configured"
+        admin, one, two = self.login(), self.login(password=first), self.login(password=second)
+        with patch.object(picker, "load_state", return_value=self.state), patch.object(
+            picker, "command", return_value=SimpleNamespace(returncode=1)
+        ), patch.object(self.control.pool, "submit") as submit:
+            admin_data = self.control.handle("devices", admin, {})
+            self.assertTrue(admin_data["admin"])
+            self.assertEqual([d["id"] for d in admin_data["devices"]], ["2", "3", "4"])
+            self.assertTrue(admin_data["devices"][-1]["needs_setup"])
+            for token, owner, other in ((one, "2", "3"), (two, "3", "2")):
+                data = self.control.handle("devices", token, {"admin": True, "owner": "admin"})
+                self.assertFalse(data["admin"])
+                self.assertEqual([d["id"] for d in data["devices"]], [owner])
+                for operation in ("connect", "disconnect"):
+                    with self.assertRaisesRegex(PermissionError, "assigned device"):
+                        self.control.handle(operation, token, {"device": other, "admin": True,
+                                                               "owner": "admin", "country": "GB"})
+                    with self.assertRaises(PermissionError):
+                        self.control.handle(operation, token, {"device": "4"})
+            submit.assert_not_called()
+            self.assertEqual(self.control.handle("connect", one, {"device": "2", "country": "GB"}),
+                             {"accepted": True})
+            self.assertEqual(submit.call_args.args[1:4], ("2", "1", "connect"))
+            self.assertEqual(self.control.handle("disconnect", two, {"device": "3"}), {"accepted": True})
+            self.assertEqual(submit.call_args.args[1:4], ("3", "2", "disconnect"))
+            # A disappearing slot cannot transfer access to another device.
+            del self.state["locations"]["2"]
+            with self.assertRaisesRegex(PermissionError, "no longer registered"):
+                self.control.handle("devices", two, {})
+
+    def test_device_reset_and_promotion_revoke_only_that_devices_sessions(self):
+        first = picker.configure_device_access(self.state, "2", admin=False)
+        second = picker.configure_device_access(self.state, "3", admin=False)
+        admin, one, two = self.login(), self.login(password=first), self.login(password=second)
+        original = picker.settings()["device_access"]["2"]
+        self.assertIsNone(picker.configure_device_access(self.state, "2", admin=False))
+        self.assertEqual(picker.settings()["device_access"]["2"], original)
+        replacement = picker.configure_device_access(self.state, "2", admin=False, reset=True)
+        self.assertNotIn(replacement, (first, second))
+        with self.assertRaises(PermissionError):
+            self.control.authenticate(one, "devices", {})
+        with self.assertRaises(PermissionError):
+            self.login(password=first)
+        self.assertEqual(self.control.authenticate(admin, "devices", {}), "admin")
+        self.assertEqual(self.control.authenticate(two, "devices", {}), "3")
+        new_session = self.login(password=replacement)
+        self.assertEqual(self.control.authenticate(new_session, "devices", {}), "2")
+        picker.configure_device_access(self.state, "2", admin=True)
+        self.assertEqual(picker.settings()["device_access"]["2"], {"role": "admin"})
+        with self.assertRaises(PermissionError):
+            self.control.authenticate(new_session, "devices", {})
+        with self.assertRaises(PermissionError):
+            self.login(password=replacement)
+        self.assertEqual(self.control.authenticate(admin, "devices", {}), "admin")
+        self.assertEqual(self.control.authenticate(two, "devices", {}), "3")
+
+    def test_admin_password_rotation_preserves_device_passwords_and_rejects_collisions(self):
+        password = picker.configure_device_access(self.state, "2", admin=False)
+        device_session = self.login(password=password)
+        admin_session = self.login()
+        original = picker.settings()["device_access"]["2"]
+        with patch.object(picker, "getpass", return_value=password), patch.object(
+            picker, "load_state", return_value=self.state
+        ):
+            with self.assertRaisesRegex(ValueError, "different from every device"):
+                picker.set_password()
+        self.assertEqual(self.control.authenticate(device_session, "devices", {}), "2")
+        self.assertEqual(self.control.authenticate(admin_session, "devices", {}), "admin")
+        with patch.object(picker, "getpass", return_value="new-admin-password"), patch.object(
+            picker, "load_state", return_value=self.state
+        ):
+            picker.set_password()
+        self.assertEqual(picker.settings()["device_access"]["2"], original)
+        for token in (admin_session, device_session):
+            with self.assertRaises(PermissionError):
+                self.control.authenticate(token, "devices", {})
+        self.assertEqual(self.control.authenticate(self.login(password=password), "devices", {}), "2")
+        self.assertEqual(self.control.authenticate(self.login(password="new-admin-password"), "devices", {}), "admin")
+
+    def test_random_generator_retries_if_password_collides_with_admin_or_another_device(self):
+        admin_password = "ABCDEFGH"
+        picker.save(picker.password_config("192.0.2.1", admin_password))
+        first_password = "JKMNPQRS"
+        second_password = "TUVWXYZ2"
+        with patch.object(picker.secrets, "choice", side_effect=list(admin_password + first_password)):
+            self.assertEqual(picker.configure_device_access(self.state, "2", admin=False), first_password)
+        with patch.object(picker.secrets, "choice", side_effect=list(first_password + second_password)):
+            self.assertEqual(picker.configure_device_access(self.state, "3", admin=False), second_password)
+        for password, owner in ((admin_password, "admin"), (first_password, "2"), (second_password, "3")):
+            self.assertEqual(self.control.authenticate(self.login(password=password), "devices", {}), owner)
+
+    def test_vps_helper_device_password_reset_shows_new_password_only(self):
+        password = picker.configure_device_access(self.state, "2", admin=False)
+        before = self.login(password=password)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), patch("builtins.input", side_effect=["2", "y"]):
+            main.reset_device_password(self.state)
+        replacement = re.search(r"shown once\): (\w+)", output.getvalue()).group(1)
+        self.assertEqual(len(replacement), 8)
+        self.assertNotEqual(replacement, password)
+        self.assertEqual(self.control.authenticate(self.login(password=replacement), "devices", {}), "2")
+        with self.assertRaises(PermissionError):
+            self.control.authenticate(before, "devices", {})
+
+    def test_new_admin_selection_uses_existing_shared_password_without_minting_secret(self):
+        output = io.StringIO()
+        def provision(state, number, name, apple_tv=False):
+            state["clients"][number] = name
+            state["locations"]["3"] = {"owner": number, "type": "residential", "country": "GB", "city": ""}
+        with contextlib.redirect_stdout(output), patch("builtins.input", side_effect=["New admin", "y"]), patch.object(
+            main, "provision_device", side_effect=provision
+        ):
+            main.new_device(self.state)
+        self.assertEqual(picker.device_role(self.state, "4"), "admin")
+        self.assertEqual(picker.settings()["device_access"]["4"], {"role": "admin"})
+        self.assertIn("Picker access: Admin", output.getvalue())
+        self.assertNotIn("shown once", output.getvalue())
+        self.assertNotIn(self.password, output.getvalue())
+        self.assertEqual(self.control.authenticate(self.login(), "devices", {}), "admin")
+
+    def test_existing_admin_device_registration_keeps_access_and_profile(self):
+        picker.configure_device_access(self.state, "2", admin=True)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), patch("builtins.input", side_effect=["iPhone", ""]) as prompt, patch.object(
+            main, "provision_device"
+        ) as provision:
+            main.new_device(self.state)
+            self.assertIn("[Y/n]", prompt.call_args.args[0])
+            provision.assert_called_once_with(self.state, "2", "iPhone", apple_tv=False)
+        self.assertEqual(picker.device_role(self.state, "2"), "admin")
+        self.assertIn("Picker access: Admin", output.getvalue())
+        self.assertNotIn("shown once", output.getvalue())
+        self.assertNotIn(self.password, output.getvalue())
+
+    def test_new_device_creates_one_device_password_and_reuses_existing_profile(self):
         target = {"type": "residential", "country": "GB", "city": ""}
         profile = self.path / "4" / "wireguard.conf"
         profile.parent.mkdir()
         profile.write_text("[Interface]\nPrivateKey = test\n")
-        with patch("builtins.input", side_effect=["Living room", "Living room"]) as prompt, patch.object(
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), patch("builtins.input", side_effect=["Living room", "n", "Living room", ""]) as prompt, patch.object(
             main, "initial_device_target", return_value=target
         ) as authorize, patch.object(main.profiles, "pair_dir", return_value=profile.parent), patch.object(
             main.profiles, "sync_profiles"
@@ -155,7 +326,7 @@ class PickerTests(unittest.TestCase):
         ) as url:
             main.new_device(self.state)
             main.new_device(self.state)
-            self.assertEqual(prompt.call_count, 2)
+            self.assertEqual(prompt.call_count, 4)
             self.assertEqual(self.state["clients"]["4"], "Living room")
             self.assertEqual(self.state["locations"]["3"]["owner"], "4")
             authorize.assert_called_once_with(3)
@@ -163,6 +334,13 @@ class PickerTests(unittest.TestCase):
             self.assertEqual(qr.call_args.args[:3], ("qrencode", "-t", "UTF8"))
             self.assertEqual(qr.call_args.kwargs["data"], "[Interface]\nPrivateKey=test\n")
             self.assertEqual(url.call_count, 2)
+        passwords = re.findall(r"Device-only picker password .*?shown once\): (\w+)", output.getvalue())
+        self.assertEqual(len(passwords), 1)
+        self.assertEqual(len(passwords[0]), 8)
+        self.assertEqual(self.control.authenticate(self.login(password=passwords[0]), "devices", {}), "4")
+        self.assertEqual(picker.device_role(self.state, "4"), "device")
+        self.assertIn("Device-only picker password unchanged", output.getvalue())
+        self.assertNotIn(self.password, output.getvalue())
 
     def test_appletv_registration_prints_direct_profile_link_no_qr_and_reuses_slot(self):
         target = {"type": "residential", "country": "GB", "city": ""}
@@ -193,6 +371,9 @@ class PickerTests(unittest.TestCase):
         self.assertEqual(output.getvalue().count("Shared picker: https://vpn.example.test/picker/"), 2)
         self.assertNotIn("#pair=", output.getvalue())
         self.assertNotIn("WireGuard profile", output.getvalue())
+        passwords = re.findall(r"Device-only picker password .*?shown once\): (\w+)", output.getvalue())
+        self.assertEqual(len(passwords), 1)
+        self.assertEqual(self.control.authenticate(self.login(password=passwords[0]), "devices", {}), "4")
 
     def test_switch_and_disconnect_only_touch_assigned_slot(self):
         def catalog(kind, country="", fresh=False):
@@ -250,6 +431,7 @@ class PickerTests(unittest.TestCase):
                        "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
                        "-out", str(cert), "-keyout", str(key), capture=True)
         trusted = ssl.create_default_context(cafile=str(cert))
+        device_password = picker.configure_device_access(self.state, "2", admin=False)
         def transport(message):
             try:
                 return 200, self.control.handle(*json.loads(message))
@@ -271,7 +453,7 @@ class PickerTests(unittest.TestCase):
                     self.assertNotIn(b"Mysterium Gateway", html)
                     self.assertNotIn(b"Residential IP only", html)
                     self.assertNotIn(b"VPN location", html)
-                    self.assertIn(b"/picker/app-password-v6.js", html)
+                    self.assertIn(b"/picker/app-device-access-v7.js", html)
                     self.assertIn(b"/picker/style-compact-v1.css", html)
                     self.assertNotIn(b"Manage devices", html)
                     self.assertIn(b'<h2 class="device-name">', html)
@@ -284,7 +466,7 @@ class PickerTests(unittest.TestCase):
                     self.assertNotIn(b"admin-pair-form", html)
                     self.assertIn("frame-ancestors 'none'", page.headers["Content-Security-Policy"])
 
-                with urllib.request.urlopen(origin + "/picker/app-password-v6.js", context=trusted) as asset:
+                with urllib.request.urlopen(origin + "/picker/app-device-access-v7.js", context=trusted) as asset:
                     self.assertIn(b"countryCollator.compare", asset.read())
                     self.assertEqual(asset.headers["Cache-Control"], "no-store")
 
@@ -309,7 +491,18 @@ class PickerTests(unittest.TestCase):
                     session = response.headers["Set-Cookie"]
                     self.assertIn("HttpOnly; SameSite=Strict", session)
                 with post("devices", {}, cookie=session.split(";")[0]) as response:
-                    self.assertEqual([device["name"] for device in json.load(response)["devices"]], ["iPhone", "iPad"])
+                    data = json.load(response)
+                    self.assertTrue(data["admin"])
+                    self.assertEqual([device["name"] for device in data["devices"]], ["iPhone", "iPad"])
+                with post("login", {"password": device_password, "admin": True, "owner": "admin"}) as response:
+                    only = response.headers["Set-Cookie"].split(";")[0]
+                with post("devices", {"admin": True}, cookie=only) as response:
+                    data = json.load(response)
+                    self.assertFalse(data["admin"])
+                    self.assertEqual([device["name"] for device in data["devices"]], ["iPhone"])
+                with self.assertRaises(urllib.error.HTTPError) as rejected:
+                    post("disconnect", {"device": "3"}, cookie=only)
+                self.assertEqual(rejected.exception.code, 403)
                 with post("logout", {}, cookie=session.split(";")[0]) as response:
                     self.assertIn("Max-Age=0", response.headers["Set-Cookie"])
                 with self.assertRaises(urllib.error.HTTPError) as rejected:

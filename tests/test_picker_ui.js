@@ -46,7 +46,7 @@ async function testPasswordPanel() {
       const body = JSON.parse(opts.body);
       calls.push([op, body]);
       if (op === 'devices') return signedIn
-        ? response(true, {devices: []}) : response(false, {error: 'Sign in with the shared picker password.'});
+        ? response(true, {devices: []}) : response(false, {error: 'Sign in with your picker password.'});
       if (op === 'login') {
         if (body.password !== 'shared-password') return response(false, {error: 'Invalid picker password.'});
         signedIn = true;
@@ -97,15 +97,19 @@ async function testCompactCards() {
     '.current': current, '.error': error})[selector]; }};
   const device = {id: '2', name: "Waqaar's iPhone 18 Pro Max", target: {country: 'PK'},
     live: false, active: false, exit: '', busy: false};
+  let admin = false;
   const ctx = vm.createContext({document: {getElementById: node}, window: {location: {hash: ''}},
     Intl, Map, Set, Option, getComputedStyle: () => ({fontSize: '17px'}),
     fetch: async () => ({ok: true, json: async () =>
-      ({devices: [device]})})});
+      ({admin, devices: [device]})})});
   vm.runInContext(source.slice(0, source.lastIndexOf('launch().then(')), ctx);
   ctx.testCard = card;
   vm.runInContext("cards.set('2', testCard)", ctx);
   await vm.runInContext('update()', ctx);
   assert.equal(node('summary').textContent, '1 device');
+  admin = true;
+  await vm.runInContext('update()', ctx);
+  assert.equal(node('summary').textContent, '1 device · Admin');
   assert.equal(heading.textContent, device.name);
   assert.equal(status.textContent, 'Disconnected');
   assert.equal(status.dataset.state, 'disconnected');

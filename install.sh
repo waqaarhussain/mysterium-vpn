@@ -154,7 +154,7 @@ done
 if (( ready )); then
     printf 'HTTPS ready: https://%s/picker/\n' "$endpoint"
     if [[ $mode == --install && -t 2 && ! -f /var/lib/mysterium-gateway/picker.json ]]; then
-        printf 'Set up the picker now (shared password and Mysterium browser sign-in).\n'
+        printf 'Set up the picker now (shared admin password and Mysterium browser sign-in).\n'
         /usr/local/bin/mvg picker-setup </dev/tty || echo 'Resume picker setup with sudo mvg picker-setup.'
     fi
 else
@@ -163,7 +163,7 @@ fi
 if [[ ! -f /var/lib/mysterium-gateway/picker.json ]]; then
     echo 'Once HTTPS is ready, complete setup with sudo mvg picker-setup.'
 elif [[ $mode == --update ]]; then
-    echo 'First update from browser pairing? Set your shared password once with sudo mvg picker-password.'
+    echo 'Existing picker passwords are preserved. Sign in again if asked. Old browser-pairing installations must set the shared admin password once with sudo mvg picker-password.'
 fi
 # Keep active tunnels running across a source update. A reboot or a deliberate
 # gateway service restart applies changed host networking.

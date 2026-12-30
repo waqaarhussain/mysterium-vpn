@@ -243,19 +243,24 @@ def menu():
         ("Show WireGuard QR and Apple TV profile", show_profile),
     )
     maintenance_actions = (
-        ("Set shared picker password", picker.set_password),
+        ("Set shared admin picker password", picker.set_password),
         ("Refresh location catalogue", picker.refresh),
         ("Update gateway", update_gateway),
     )
-    actions = setup_actions + device_actions + maintenance_actions + (("New Apple TV or fresh profile link", new_apple_tv),)
+    actions = setup_actions + device_actions + maintenance_actions + (
+        ("New Apple TV or fresh profile link", new_apple_tv),
+        ("Create/reset device-only picker password", reset_device_password),
+    )
     last_device_option = len(setup_actions) + len(device_actions)
     while True:
         print("\nMysterium VPN Gateway")
         for number, (label, _) in enumerate(actions, 1):
             if number == last_device_option + 1:
                 print("\nMaintenance")
-            if number == len(actions):
+            if number == len(actions) - 1:
                 print("\nApple TV")
+            if number == len(actions):
+                print("\nPicker access")
             print(f"  {number:2}  {label}")
         print("   0  Exit")
         option = input("Select: ").strip()
@@ -266,7 +271,7 @@ def menu():
         number = int(option)
         _, action = actions[number - 1]
         try:
-            if len(setup_actions) < number <= last_device_option or action is new_apple_tv:
+            if len(setup_actions) < number <= last_device_option or action in (new_apple_tv, reset_device_password):
                 with locked(ROOT / "admin.lock"):
                     action(load_state())
             else:
@@ -280,7 +285,48 @@ def new_device(state, apple_tv=False):
     number = next((number for number, name in state["clients"].items()
                    if name.casefold() == device_name.casefold()), None)
     number = number or next_id(state["clients"], range(2, 255))
-    provision_device(state, number, device_name, apple_tv=apple_tv)
+    register_device(state, number, device_name, apple_tv=apple_tv)
+
+
+def register_device(state, number, name, apple_tv=False):
+    previous = picker.device_role(state, number)
+    if apple_tv:
+        # An existing Apple TV keeps its selected access; a new one uses a
+        # unique password for the browser that controls it remotely.
+        admin = previous == "admin"
+    else:
+        default_admin = previous == "admin"
+        answer = input(f"Is this an admin device? [{'Y/n' if default_admin else 'y/N'}]: ").strip().lower()
+        if answer not in ("", "y", "yes", "n", "no"):
+            raise ValueError("Answer yes or no.")
+        admin = answer in ("y", "yes") if answer else default_admin
+    provision_device(state, number, name, apple_tv=apple_tv)
+    password = picker.configure_device_access(state, number, admin, reset=previous is None)
+    picker.print_url(state)
+    if admin:
+        print("Picker access: Admin. Use your existing shared admin password.")
+    elif password:
+        print(f"Device-only picker password for {state['clients'][number]} (shown once): {password}", flush=True)
+        print("This password can only control this device. Keep it private.")
+        if previous == "admin":
+            print("If this user knows the shared admin password, change it on the VPS.")
+    else:
+        print("Device-only picker password unchanged. To reset it use helper option 14.")
+
+
+def reset_device_password(state):
+    slots = picker.paired_slots(state)
+    choices = {owner: name for owner, name in state["clients"].items() if owner in slots}
+    owner = choose(choices, "Picker device")
+    if input(f"Create or reset the device-only password for {choices[owner]}? [y/N] ").strip().lower() != "y":
+        return
+    previous = picker.device_role(state, owner)
+    password = picker.configure_device_access(state, owner, admin=False, reset=True)
+    picker.print_url(state)
+    print(f"Device-only picker password for {choices[owner]} (shown once): {password}", flush=True)
+    print("Previous device sessions revoked; VPN profiles and connections are unchanged.")
+    if previous == "admin":
+        print("If this user knows the shared admin password, change it on the VPS.")
 
 
 def new_apple_tv(state):
@@ -307,13 +353,12 @@ def provision_device(state, number, name, apple_tv=False):
         print(f"Apple TV IKEv2 profile for {state['clients'][number]}: {profile}", flush=True)
         url = download.publish(profile, state["endpoint"])
         print(f"Apple TV HTTPS profile install link (valid for 10 minutes): {url}", flush=True)
-        print("Install this profile on the Apple TV. Any signed-in picker browser can select its location.")
+        print("Install this profile on the Apple TV. An admin or its device-only password can select its location.")
     else:
         profile = directory / "wireguard.conf"
         print(f"WireGuard profile for {state['clients'][number]}: {profile}", flush=True)
         print_wireguard_qr(profile)
         print("Open the shared picker, choose a location, then turn on its WireGuard tunnel.")
-    picker.print_url(state)
 
 
 def print_wireguard_qr(profile):
@@ -326,7 +371,7 @@ def main():
     parser = argparse.ArgumentParser(description="Mysterium VPN Gateway")
     parser.add_argument("command", nargs="?", default="menu",
                         choices=("menu", "init", "boot", "worker", "sync", "verify", "web-setup", "residential-only", "serve",
-                                 "picker-setup", "picker-invite", "new-device", "new-device-appletv", "picker-admin", "picker-password", "picker-revoke", "picker-server", "picker-refresh"))
+                                 "picker-setup", "picker-invite", "new-device", "new-device-appletv", "picker-admin", "picker-password", "picker-device-password", "picker-revoke", "picker-server", "picker-refresh"))
     parser.add_argument("values", nargs="*")
     arguments = parser.parse_args()
     command, values = arguments.command, arguments.values
@@ -351,16 +396,18 @@ def main():
         if input("Sign out every picker browser? [y/N] ").strip().lower() == "y":
             picker.revoke()
             print("All browser sessions revoked. VPN profiles and connections are unchanged.")
-    elif command in ("new-device", "new-device-appletv", "picker-invite"):
+    elif command in ("new-device", "new-device-appletv", "picker-invite", "picker-device-password"):
         with locked(ROOT / "admin.lock"):
             state = load_state()
             if command == "new-device":
                 new_device(state)
             elif command == "new-device-appletv":
                 new_apple_tv(state)
+            elif command == "picker-device-password":
+                reset_device_password(state)
             else:
                 number = choose(state["clients"], "Client")
-                provision_device(state, number, state["clients"][number])
+                register_device(state, number, state["clients"][number])
     elif command == "menu":
         menu()
     elif command == "worker":

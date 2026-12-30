@@ -179,7 +179,7 @@ async function update() {
         cards.delete(id);
       }
     }
-    byId('summary').textContent = data.devices.length + (data.devices.length === 1 ? ' device' : ' devices');
+    byId('summary').textContent = data.devices.length + (data.devices.length === 1 ? ' device' : ' devices') + (data.admin ? ' · Admin' : '');
     byId('dashboard-header').hidden = false;
     show('dashboard');
     for (const device of data.devices) render(device);
@@ -188,7 +188,7 @@ async function update() {
   } catch (error) {
     if (generation !== authGeneration) return;
     if (error.status === 403) {
-      showLogin(error.message === 'Sign in with the shared picker password.' ? '' : error.message);
+      showLogin(error.message === 'Sign in with your picker password.' ? '' : error.message);
     } else {
       byId('notice').textContent = error.message;
     }
